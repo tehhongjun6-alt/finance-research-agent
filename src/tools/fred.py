@@ -81,6 +81,14 @@ def fred_get(path, params):
 
 # ========== 工具函数 ==========
 
+UNITS_MEANING = {
+    "lin": "原始数值，单位见 original_units",
+    "chg": "和上一期相比的变化量，单位同 original_units",
+    "pch": "和上一期相比的百分比变化 (%)",
+    "pc1": "和去年同期相比的百分比变化 (%)，即同比",
+}
+
+
 def get_fred_series(series_id, limit=12, units="lin", start_date=None, end_date=None):
     params = {"series_id": series_id.upper(), "units": units}
 
@@ -97,16 +105,29 @@ def get_fred_series(series_id, limit=12, units="lin", start_date=None, end_date=
         params["sort_order"] = "desc"
         params["limit"] = limit + 10
 
+    # 第 1 次问 FRED：这个 ID 叫什么、单位是什么（贴标签用）
+    info = fred_get("/series", {"series_id": series_id.upper()})["seriess"][0]
+
+    # 第 2 次问 FRED：数字是多少
     observations = fred_get("/series/observations", params)["observations"]
     result = [
         {"date": o["date"], "value": float(o["value"])}
         for o in observations
         if o["value"] != "."  # "." 代表没有数据，丢掉
     ]
+    if not (start_date or end_date):
+        result = result[:limit]
 
-    if start_date or end_date:
-        return result
-    return result[:limit]
+    return {
+        "series_id": info["id"],
+        "title": info["title"],
+        "frequency": info["frequency"],
+        "seasonal_adjustment": info["seasonal_adjustment"],
+        "original_units": info["units"],
+        # 用了 pc1 等转换时，数字的意思就变了，要讲清楚，免得模型看到 "Index" 却拿到 3.7
+        "values_are": UNITS_MEANING[units],
+        "observations": result,
+    }
 
 
 def search_fred_series(keyword, limit=5):
