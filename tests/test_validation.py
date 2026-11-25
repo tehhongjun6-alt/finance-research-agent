@@ -65,6 +65,13 @@ def final_reply(text):
     return {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": text}}]}
 
 
+GOOD_ANSWER = json.dumps({
+    "answer": "OPR 是 2.75%",
+    "data": [{"item": "OPR", "value": "2.75%", "date": "2025", "source": "BNM", "url": ""}],
+    "explanation": ["OPR 是马来西亚的基准利率"],
+    "limitations": [],
+}, ensure_ascii=False)
+
 agent.make_plan = lambda q: None  # 跳过规划，只测执行阶段
 
 print("\n=== 2. 停止规则 ===")
@@ -80,11 +87,25 @@ agent.TOOL_FUNCTIONS["get_opr_history"] = lambda year: [{"year": year, "new_opr_
 agent.call_model = fake_model([
     tool_call_reply("get_opr_history", {"year": "2025"}),
     tool_call_reply("get_opr_history", {"year": 2025}),
-    final_reply("OPR 是 2.75%"),
+    final_reply(GOOD_ANSWER),
 ])
 result = agent.run_agent("测试")
-assert result == "OPR 是 2.75%", result
+assert result.startswith("答案：OPR 是 2.75%"), result
 print("  ✓ 模型看到错误后改正，可以继续完成")
+
+print("\n=== 3. 最终答案格式（4b） ===")
+
+# 3a. 第一次交普通文字 → 退回 → 第二次交合格 JSON → 显示整理好的文字
+agent.call_model = fake_model([final_reply("OPR 是 2.75%"), final_reply(GOOD_ANSWER)])
+result = agent.run_agent("测试")
+assert "📊 数据（来自工具）" in result and "💬 模型补充说明" in result, result
+print("  ✓ 格式不合格会退回，改好后正常显示")
+
+# 3b. 一直不合格 → 退回 2 次后放弃，显示原文
+agent.call_model = fake_model([final_reply("OPR 是 2.75%")] * 3)
+result = agent.run_agent("测试")
+assert result.startswith("⚠ 答案格式不合格"), result
+print("  ✓ 一直不合格就停止，显示原文")
 
 # 2c. 中转站坏掉 → 直接停止返回，不重试
 agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])

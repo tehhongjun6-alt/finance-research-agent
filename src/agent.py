@@ -3,6 +3,7 @@ import json
 from datetime import date
 from pathlib import Path
 
+from answer import ANSWER_FORMAT_TEXT, check_answer, parse_answer, render_answer
 from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
@@ -14,10 +15,17 @@ SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(enco
 # 同一个工具连续失败几次就停止，避免模型一直用错的参数重试、白白烧钱
 MAX_TOOL_FAILURES = 3
 
+# 最终答案格式不合格时，最多退回重写几次
+MAX_ANSWER_RETRIES = 2
+
 
 def build_system_prompt():
     # 用 replace 而不是 format：prompt 里如果有 { } 会让 format 出错
-    return SYSTEM_PROMPT.replace("{today}", date.today().isoformat())
+    return (
+        SYSTEM_PROMPT
+        .replace("{today}", date.today().isoformat())
+        .replace("{answer_format}", ANSWER_FORMAT_TEXT)
+    )
 
 
 def tool_message(tool_call, payload):
@@ -95,6 +103,7 @@ def run_agent(question):
     ]
 
     failures = {}  # 工具名 → 连续失败次数
+    answer_retries = 0  # 最终答案格式不合格、退回重写的次数
 
     step = 0
     while step < MAX_STEPS:
@@ -112,8 +121,28 @@ def run_agent(question):
         messages.append(message)
 
         if choice["finish_reason"] != "tool_calls":
-            print(f"[第 {step} 轮] 模型认为已经够了，结束")
-            return message["content"]
+            # 4b：模型交出最终答案，先检查格式
+            answer, errors = parse_answer(message["content"])
+            if not errors:
+                errors = check_answer(answer)
+
+            if not errors:
+                print(f"[第 {step} 轮] 模型认为已经够了，答案格式合格，结束")
+                return render_answer(answer)
+
+            # 格式不合格：退回给模型重写，最多 MAX_ANSWER_RETRIES 次
+            answer_retries += 1
+            print(f"[第 {step} 轮] ⚠ 答案格式不合格（第 {answer_retries} 次）: {errors}")
+            if answer_retries > MAX_ANSWER_RETRIES:
+                # 重写还是不行，就直接给原文，至少用户看得到内容
+                return "⚠ 答案格式不合格，以下是模型原文：\n\n" + (message["content"] or "")
+
+            messages.append({
+                "role": "user",
+                "content": "你的最终答案格式不合格，请修正后重新输出完整的 JSON，不要加任何其他文字：\n"
+                + "\n".join(f"- {e}" for e in errors),
+            })
+            continue
 
         print(f"[第 {step} 轮] 模型要调用 {len(message['tool_calls'])} 个工具：")
         for tool_call in message["tool_calls"]:
