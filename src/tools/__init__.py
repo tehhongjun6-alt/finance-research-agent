@@ -1,11 +1,12 @@
 """汇总所有工具。加新的数据源：新建一个文件，然后在这里加一行。"""
-from . import bnm, fred
+from . import bnm, fred, sec
 
-TOOLS = bnm.TOOLS + fred.TOOLS
+TOOLS = bnm.TOOLS + fred.TOOLS + sec.TOOLS
 
 TOOL_FUNCTIONS = {
     **bnm.TOOL_FUNCTIONS,
     **fred.TOOL_FUNCTIONS,
+    **sec.TOOL_FUNCTIONS,
 }
 
 # 防呆：说明书和函数表的名字必须一一对应

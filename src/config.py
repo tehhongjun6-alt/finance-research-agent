@@ -9,5 +9,6 @@ API_KEY = os.environ["RELAY_API_KEY"]
 MODEL = os.environ["MODEL"]
 
 FRED_API_KEY = os.getenv("FRED_API_KEY", "")  # 可选：没设置就用不了 FRED 工具
+SEC_USER_AGENT = os.getenv("SEC_USER_AGENT", "")  # SEC 要求：名称 + 邮箱，没设置就用不了 SEC 工具
 
 MAX_STEPS = int(os.getenv("MAX_STEPS", "10"))
