@@ -1,14 +1,18 @@
 """SEC EDGAR 工具：美国上市公司的官方文件。免费，不需要 key，但要设置 SEC_USER_AGENT。
 
-两个工具：
+三个工具：
 - find_company：股票代码或公司名 → CIK（SEC 给公司的编号）
 - get_company_filings：用 CIK 查公司最近交了哪些文件（10-K、10-Q、8-K……）
+- get_company_financials：查财报数字（营收、净利润、EPS、总资产……）
 """
+from datetime import date, timedelta
+
 import requests
 
 from config import SEC_USER_AGENT
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+CONCEPT_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{tag}.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
 
@@ -27,6 +31,52 @@ EIGHT_K_ITEMS = {
     "7.01": "公开披露信息 (Reg FD)",
     "8.01": "其他事件",
     "9.01": "财务报表和附件",
+}
+
+# ========== 常用财报科目清单 ==========
+# 同一个科目，不同公司（甚至同一家公司不同年份）会用不同的名字（tag）。
+# 每个科目列出几个常见的 tag，工具会全部试一遍，挑数据最新的那个。
+# kind：flow = 一段期间的累计（营收、利润）；stock = 某一天的余额（资产、负债）
+
+METRICS = {
+    "revenue": {
+        "name": "营收",
+        "tags": [
+            "RevenueFromContractWithCustomerExcludingAssessedTax",
+            "Revenues",
+            "RevenueFromContractWithCustomerIncludingAssessedTax",
+            "SalesRevenueNet",
+        ],
+        "unit": "USD", "kind": "flow",
+    },
+    "gross_profit": {"name": "毛利", "tags": ["GrossProfit"], "unit": "USD", "kind": "flow"},
+    "operating_income": {"name": "营业利润", "tags": ["OperatingIncomeLoss"], "unit": "USD", "kind": "flow"},
+    "net_income": {"name": "净利润", "tags": ["NetIncomeLoss", "ProfitLoss"], "unit": "USD", "kind": "flow"},
+    "eps_diluted": {"name": "稀释每股收益", "tags": ["EarningsPerShareDiluted"], "unit": "USD/shares", "kind": "flow"},
+    "eps_basic": {"name": "基本每股收益", "tags": ["EarningsPerShareBasic"], "unit": "USD/shares", "kind": "flow"},
+    "rnd_expense": {"name": "研发费用", "tags": ["ResearchAndDevelopmentExpense"], "unit": "USD", "kind": "flow"},
+    "operating_cash_flow": {
+        "name": "经营现金流",
+        "tags": ["NetCashProvidedByUsedInOperatingActivities"],
+        "unit": "USD", "kind": "flow",
+    },
+    "capex": {
+        "name": "资本支出",
+        "tags": ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
+        "unit": "USD", "kind": "flow",
+    },
+    "total_assets": {"name": "总资产", "tags": ["Assets"], "unit": "USD", "kind": "stock"},
+    "total_liabilities": {"name": "总负债", "tags": ["Liabilities"], "unit": "USD", "kind": "stock"},
+    "stockholders_equity": {
+        "name": "股东权益",
+        "tags": ["StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
+        "unit": "USD", "kind": "stock",
+    },
+    "cash": {
+        "name": "现金及约当现金",
+        "tags": ["CashAndCashEquivalentsAtCarryingValue"],
+        "unit": "USD", "kind": "stock",
+    },
 }
 
 _ticker_table = None  # 对照表很大（约 800KB），下载一次就存在这里，不用每次重下
@@ -123,11 +173,123 @@ def get_company_filings(cik, form_types=None, limit=10):
     }
 
 
+def days_between(start, end):
+    return (date.fromisoformat(end) - date.fromisoformat(start)).days
+
+
+def fetch_tag(cik, tag, unit):
+    """查一个 tag。公司没用过这个 tag 时 SEC 会返回 404，当作没有数据。"""
+    try:
+        data = sec_get(CONCEPT_URL.format(cik=cik, tag=tag))
+    except RuntimeError:
+        return None, []
+    facts = [
+        f for f in data["units"].get(unit, [])
+        if f["form"] in ("10-K", "10-Q", "10-K/A", "10-Q/A")  # 只要正式财报
+    ]
+    return data["entityName"], facts
+
+
+def keep_latest_filing(facts, key):
+    """同一个期间会在好几份财报里重复出现（今年年报会附上去年的数字），只留最新提交的那份。"""
+    latest = {}
+    for f in facts:
+        k = key(f)
+        if k not in latest or f["filed"] > latest[k]["filed"]:
+            latest[k] = f
+    return list(latest.values())
+
+
+def display(value, unit):
+    """把 478834000000 变成「4788.34 亿美元」，避免模型看错位数。"""
+    if unit == "USD/shares":
+        return f"{value:.2f} 美元/股"
+    return f"{value / 1e8:,.2f} 亿美元"
+
+
+def get_company_financials(cik, metric, period="annual", limit=8):
+    if metric not in METRICS:
+        raise ValueError(f"不支持的科目 {metric}，可用：{', '.join(METRICS)}")
+    m = METRICS[metric]
+    cik = to_cik(cik)
+
+    # 1. 所有候选 tag 都试一遍，挑数据最新的那个（公司可能中途换了名字）
+    company, best_tag, facts = None, None, []
+    for tag in m["tags"]:
+        name, tag_facts = fetch_tag(cik, tag, m["unit"])
+        if tag_facts and (not facts or max(f["end"] for f in tag_facts) > max(f["end"] for f in facts)):
+            company, best_tag, facts = name, tag, tag_facts
+    if not facts:
+        raise RuntimeError(f"这家公司的财报里找不到「{m['name']}」，可能用了不常见的科目名称")
+
+    # 2. 按期间类型筛选
+    rows = []
+    if m["kind"] == "stock":
+        # 资产、负债：某一天的余额。年度只看年报那一天
+        if period == "annual":
+            facts = [f for f in facts if f["form"].startswith("10-K")]
+        for f in keep_latest_filing(facts, key=lambda f: f["end"]):
+            rows.append({"date": f["end"], "value": f["val"], "display": display(f["val"], m["unit"])})
+        rows.sort(key=lambda r: r["date"], reverse=True)
+    else:
+        # 营收、利润：一段期间的累计。用期间长度判断是全年还是单季
+        facts = [f for f in facts if "start" in f]
+        facts = keep_latest_filing(facts, key=lambda f: (f["start"], f["end"]))
+        annual = [f for f in facts if 350 <= days_between(f["start"], f["end"]) <= 380]
+
+        if period == "annual":
+            chosen = [(f, False) for f in annual]
+        else:
+            chosen = [(f, False) for f in facts if 80 <= days_between(f["start"], f["end"]) <= 100]
+            # 第四季没有单独公布（年报只报全年），用「全年 − 前三季累计」算出来
+            # EPS 不能这样减（每季的股数不同），所以只算金额类的科目
+            if m["unit"] == "USD":
+                have_ends = {f["end"] for f, _ in chosen}
+                for a in annual:
+                    if a["end"] in have_ends:
+                        continue
+                    nine_months = [
+                        f for f in facts
+                        if f["start"] == a["start"] and 260 <= days_between(f["start"], f["end"]) <= 290
+                    ]
+                    if nine_months:
+                        ytd = nine_months[0]
+                        # 第四季从「前三季累计的最后一天」的隔天开始
+                        q4_start = (date.fromisoformat(ytd["end"]) + timedelta(days=1)).isoformat()
+                        q4 = {"start": q4_start, "end": a["end"], "val": a["val"] - ytd["val"]}
+                        chosen.append((q4, True))
+
+        for f, derived in chosen:
+            row = {
+                "period_start": f["start"],
+                "period_end": f["end"],
+                "value": f["val"],
+                "display": display(f["val"], m["unit"]),
+            }
+            if derived:
+                row["note"] = "第四季没有单独公布，由全年减前三季累计算出"
+            rows.append(row)
+        rows.sort(key=lambda r: r["period_end"], reverse=True)
+
+    result = {
+        "company": company,
+        "metric": m["name"],
+        "xbrl_tag": best_tag,
+        "unit": m["unit"],
+        "period": "年度" if period == "annual" else "单季",
+        "values": rows[:limit],
+    }
+    if period == "quarterly" and m["kind"] == "flow" and m["unit"] != "USD":
+        result["note"] = "第四季的每股收益没有单独公布，也不能用全年减前三季推算，所以单季数据会缺第四季"
+    return result
+
+
 # ========== 给代码用：名字 → 函数 ==========
 
 TOOL_FUNCTIONS = {
     "find_company": find_company,
     "get_company_filings": get_company_filings,
+    "get_company_financials": get_company_financials,
 }
 
 
@@ -196,6 +358,44 @@ TOOLS = [
                     },
                 },
                 "required": ["cik"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_company_financials",
+            "description": (
+                "查美国上市公司财报里的数字（来自 SEC 的 10-K 年报和 10-Q 季报），最新的在前。"
+                "可选科目：" + "、".join(f"{k}={v['name']}" for k, v in METRICS.items()) + "。"
+                "每个数值附有 display 字段（例如「4788.34 亿美元」），引用数字时用 display，不要自己换算位数。"
+                "注意：公司的财年不一定是日历年，回答时要写出期间的起止日期。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cik": {
+                        "type": "string",
+                        "description": "公司的 CIK，或股票代码（例如 AAPL）",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "enum": list(METRICS),
+                        "description": "要查的科目",
+                    },
+                    "period": {
+                        "type": "string",
+                        "enum": ["annual", "quarterly"],
+                        "description": "annual=年度（默认）；quarterly=单季。资产、负债这类余额科目，quarterly 代表每季末的余额",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "最多返回几期，默认 8",
+                        "minimum": 1,
+                        "maximum": 20,
+                    },
+                },
+                "required": ["cik", "metric"],
             },
         },
     },
