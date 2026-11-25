@@ -1,0 +1,94 @@
+"""规划器：在动手查数据之前，先让模型把问题拆成研究计划（结构化 JSON）。"""
+import json
+from datetime import date
+from pathlib import Path
+
+from llm import call_model
+from tools import TOOLS, TOOL_FUNCTIONS
+
+PLANNER_PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8")
+
+
+def tool_list_text():
+    """从 TOOLS 自动生成工具清单（含参数），加了新工具 planner 也会知道。"""
+    lines = []
+    for t in TOOLS:
+        fn = t["function"]
+        props = fn["parameters"].get("properties", {})
+        required = fn["parameters"].get("required", [])
+
+        params = []
+        for name, spec in props.items():
+            mark = "" if name in required else "?"   # ? 表示选填
+            params.append(f"{name}{mark}: {spec.get('type', 'any')}")
+
+        lines.append(f"- {fn['name']}({', '.join(params)}): {fn['description']}")
+    return "\n".join(lines)
+
+
+def parse_json(text):
+    """模型有时会把 JSON 包在 ```json ... ``` 里，先去掉再解析。"""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1].rsplit("```", 1)[0]
+    return json.loads(text)
+
+
+def validate_plan(plan):
+    """手写校验：检查模型给的 JSON 是不是我们要的形状。"""
+    if not isinstance(plan, dict):
+        raise ValueError("计划不是 JSON 对象")
+    if not isinstance(plan.get("goal"), str):
+        raise ValueError("缺少 goal")
+
+    if plan.get("needs_clarification"):
+        if not plan.get("clarification_question"):
+            raise ValueError("需要澄清，但没有写 clarification_question")
+        return plan
+
+    sub_questions = plan.get("sub_questions")
+    if not isinstance(sub_questions, list) or not sub_questions:
+        raise ValueError("sub_questions 必须是非空列表")
+
+    for sq in sub_questions:
+        if not isinstance(sq, dict) or not isinstance(sq.get("question"), str):
+            raise ValueError(f"子问题格式不对: {sq}")
+        tools = sq.get("tools", [])
+        unknown = [t for t in tools if t not in TOOL_FUNCTIONS]
+        if unknown:
+            # 模型编了不存在的工具：去掉它，但不让整个计划作废
+            print(f"  ⚠ 计划里有不存在的工具，已移除: {unknown}")
+            sq["tools"] = [t for t in tools if t in TOOL_FUNCTIONS]
+
+    return plan
+
+
+def make_plan(question):
+    prompt = (
+        PLANNER_PROMPT
+        .replace("{today}", date.today().isoformat())
+        .replace("{tool_list}", tool_list_text())
+    )
+    messages = [
+        {"role": "system", "content": prompt},
+        {"role": "user", "content": question},
+    ]
+    # 不传 tools：规划阶段只能想，不能查
+    data = call_model(messages, response_format={"type": "json_object"})
+    text = data["choices"][0]["message"]["content"]
+
+    try:
+        return validate_plan(parse_json(text))
+    except (json.JSONDecodeError, ValueError) as e:
+        # 规划失败不致命：跳过规划，agent 照样能工作
+        print(f"  ⚠ 计划解析失败，跳过规划直接执行: {e}")
+        return None
+
+
+def print_plan(plan):
+    print(f"  目标: {plan['goal']}")
+    for sq in plan.get("sub_questions", []):
+        tools = ", ".join(sq.get("tools", [])) or "无"
+        deps = sq.get("depends_on") or []
+        dep_text = f"  (依赖: {deps})" if deps else ""
+        print(f"  {sq.get('id', '?')}. {sq['question']}  [工具: {tools}]{dep_text}")
