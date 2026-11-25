@@ -185,10 +185,12 @@ TOOLS = [
                     },
                     "start_date": {
                         "type": "string",
+                        "format": "date",
                         "description": "开始日期 YYYY-MM-DD。要查某段历史时才填，填了就忽略 limit",
                     },
                     "end_date": {
                         "type": "string",
+                        "format": "date",
                         "description": "结束日期 YYYY-MM-DD。要查某段历史时才填",
                     },
                     "limit": {

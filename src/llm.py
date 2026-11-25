@@ -17,7 +17,7 @@ def call_model(messages, tools=None, response_format=None):
             "Content-Type": "application/json",
         },
         json=body,
-        timeout=120,
+        timeout=300,
     )
     if resp.status_code != 200:
         raise RuntimeError(f"模型调用失败 {resp.status_code}: {resp.text}")

@@ -7,8 +7,12 @@ from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
 from tools import TOOLS, TOOL_FUNCTIONS
+from validation import validate_args
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
+
+# 同一个工具连续失败几次就停止，避免模型一直用错的参数重试、白白烧钱
+MAX_TOOL_FAILURES = 3
 
 
 def build_system_prompt():
@@ -16,31 +20,61 @@ def build_system_prompt():
     return SYSTEM_PROMPT.replace("{today}", date.today().isoformat())
 
 
-def run_tool(tool_call):
-    """执行模型要求的一个工具。出错不崩溃，把错误交给模型。"""
-    name = tool_call["function"]["name"]
-    try:
-        args = json.loads(tool_call["function"]["arguments"] or "{}")
-        if name not in TOOL_FUNCTIONS:
-            raise ValueError(f"没有这个工具: {name}")
-        result = TOOL_FUNCTIONS[name](**args)
-        content = json.dumps(result, ensure_ascii=False)
-        print(f"  ✓ {name}({args})")
-    except Exception as e:
-        content = json.dumps({"error": str(e)}, ensure_ascii=False)
-        print(f"  ✗ {name} 出错: {e}")
-
+def tool_message(tool_call, payload):
     return {
         "role": "tool",
         "tool_call_id": tool_call["id"],
-        "content": content,
+        "content": json.dumps(payload, ensure_ascii=False),
     }
+
+
+def run_tool(tool_call):
+    """执行模型要求的一个工具。
+
+    返回 (要发回给模型的消息, 错误信息)；成功时错误信息是 None。
+    出错不崩溃，把错误交给模型，让它修正。
+    """
+    name = tool_call["function"]["name"]
+
+    # 1. 解析参数
+    try:
+        args = json.loads(tool_call["function"]["arguments"] or "{}")
+    except json.JSONDecodeError as e:
+        error = f"参数不是合法的 JSON: {e}"
+        print(f"  ✗ {name} {error}")
+        return tool_message(tool_call, {"error": error}), error
+
+    # 有些模型会把没填的选填参数写成 null，当作没填
+    if isinstance(args, dict):
+        args = {k: v for k, v in args.items() if v is not None}
+
+    # 2. 参数校验（4a）：不合格就不执行，把具体错误退回给模型
+    errors = validate_args(name, args)
+    if errors:
+        print(f"  ⚠ {name}({args}) 参数不合格: {errors}")
+        payload = {"error": "参数校验失败，请修正后重新调用", "details": errors}
+        return tool_message(tool_call, payload), "；".join(errors)
+
+    # 3. 真正执行
+    try:
+        result = TOOL_FUNCTIONS[name](**args)
+    except Exception as e:
+        print(f"  ✗ {name}({args}) 出错: {e}")
+        return tool_message(tool_call, {"error": str(e)}), str(e)
+
+    print(f"  ✓ {name}({args})")
+    return tool_message(tool_call, result), None
 
 
 def run_agent(question):
     # ---------- 阶段 1：规划 ----------
     print("\n[规划] 拆解问题...")
-    plan = make_plan(question)
+    try:
+        plan = make_plan(question)
+    except Exception as e:
+        # 规划失败不致命，跳过规划直接执行
+        print(f"  ⚠ 规划调用失败，跳过规划: {e}")
+        plan = None
 
     if plan:
         print_plan(plan)
@@ -60,11 +94,19 @@ def run_agent(question):
         {"role": "user", "content": user_content},
     ]
 
+    failures = {}  # 工具名 → 连续失败次数
+
     step = 0
     while step < MAX_STEPS:
         step += 1
         print(f"\n[第 {step} 轮] 调用模型...")
-        data = call_model(messages, TOOLS)
+
+        # 停止条件 1：模型或中转站坏掉，直接停，不重试
+        try:
+            data = call_model(messages, TOOLS)
+        except Exception as e:
+            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{e}"
+
         choice = data["choices"][0]
         message = choice["message"]
         messages.append(message)
@@ -75,6 +117,21 @@ def run_agent(question):
 
         print(f"[第 {step} 轮] 模型要调用 {len(message['tool_calls'])} 个工具：")
         for tool_call in message["tool_calls"]:
-            messages.append(run_tool(tool_call))
+            result_message, error = run_tool(tool_call)
+            messages.append(result_message)
 
-    return f"超过 {MAX_STEPS} 轮上限，强制停止。"
+            name = tool_call["function"]["name"]
+            if error is None:
+                failures[name] = 0  # 成功就重新计数
+                continue
+
+            # 停止条件 2：同一个工具连续失败太多次
+            failures[name] = failures.get(name, 0) + 1
+            if failures[name] >= MAX_TOOL_FAILURES:
+                return (
+                    f"⛔ 工具 {name} 连续失败 {failures[name]} 次，已停止。\n"
+                    f"最后一次错误：{error}"
+                )
+
+    # 停止条件 3：总轮数上限
+    return f"⛔ 超过 {MAX_STEPS} 轮上限，强制停止。"
