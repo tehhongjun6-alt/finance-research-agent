@@ -264,34 +264,57 @@ def display(value, unit):
     return f"{value / 1e8:,.2f} 亿美元"
 
 
+def prepare_facts(facts, kind, period):
+    """一个 tag 的原始数据 → 可以用的数据：先按期间类型筛选，再去掉重复（同一期间留最新提交的）。
+
+    要在合并不同 tag 之前做：例如资产负债的年度值只能取年报那一天，
+    如果先去重复，可能留下后来季报里重复列出的同一天，接着又被"只要年报"筛掉，那一年就不见了。
+    """
+    if kind == "stock":
+        if period == "annual":
+            facts = [f for f in facts if f["form"].startswith("10-K")]
+        return keep_latest_filing(facts, key=lambda f: f["end"])
+    facts = [f for f in facts if "start" in f]
+    return keep_latest_filing(facts, key=lambda f: (f["start"], f["end"]))
+
+
 def get_company_financials(cik, metric, period="annual", limit=8):
     if metric not in METRICS:
         raise ValueError(f"不支持的科目 {metric}，可用：{', '.join(METRICS)}")
     m = METRICS[metric]
     cik = to_cik(cik)
 
-    # 1. 所有候选 tag 都试一遍，挑数据最新的那个（公司可能中途换了名字）
-    company, best_tag, facts = None, None, []
+    # 1. 所有候选 tag 都拿下来
+    per_tag = []
     for tag in m["tags"]:
         name, tag_facts = fetch_tag(cik, tag, m["unit"])
-        if tag_facts and (not facts or max(f["end"] for f in tag_facts) > max(f["end"] for f in facts)):
-            company, best_tag, facts = name, tag, tag_facts
-    if not facts:
+        tag_facts = prepare_facts(tag_facts, m["kind"], period)
+        if tag_facts:
+            per_tag.append((tag, name, tag_facts))
+    if not per_tag:
         raise RuntimeError(f"这家公司的财报里找不到「{m['name']}」，可能用了不常见的科目名称")
 
-    # 2. 按期间类型筛选
+    # 2. 合并：公司可能中途换过名字（例如苹果营收 2018 年以前用 SalesRevenueNet）。
+    #    数据越新的 tag 越优先；同一个期间两个 tag 都有时用较新的，其他 tag 只补缺的期间
+    per_tag.sort(key=lambda t: max(f["end"] for f in t[2]), reverse=True)
+    company = per_tag[0][1]
+    key = (lambda f: f["end"]) if m["kind"] == "stock" else (lambda f: (f["start"], f["end"]))
+    merged = {}
+    for tag, _, tag_facts in per_tag:
+        for f in tag_facts:
+            merged.setdefault(key(f), {**f, "tag": tag})
+    facts = list(merged.values())
+    tags_used = [t for t, _, _ in per_tag]
+
+    # 3. 按期间类型挑出要的
     rows = []
     if m["kind"] == "stock":
-        # 资产、负债：某一天的余额。年度只看年报那一天
-        if period == "annual":
-            facts = [f for f in facts if f["form"].startswith("10-K")]
-        for f in keep_latest_filing(facts, key=lambda f: f["end"]):
-            rows.append({"date": f["end"], "value": f["val"], "display": display(f["val"], m["unit"])})
+        for f in facts:
+            rows.append({"date": f["end"], "value": f["val"], "display": display(f["val"], m["unit"]),
+                         "xbrl_tag": f["tag"]})
         rows.sort(key=lambda r: r["date"], reverse=True)
     else:
         # 营收、利润：一段期间的累计。用期间长度判断是全年还是单季
-        facts = [f for f in facts if "start" in f]
-        facts = keep_latest_filing(facts, key=lambda f: (f["start"], f["end"]))
         annual = [f for f in facts if 350 <= days_between(f["start"], f["end"]) <= 380]
 
         if period == "annual":
@@ -313,7 +336,7 @@ def get_company_financials(cik, metric, period="annual", limit=8):
                         ytd = nine_months[0]
                         # 第四季从「前三季累计的最后一天」的隔天开始
                         q4_start = (date.fromisoformat(ytd["end"]) + timedelta(days=1)).isoformat()
-                        q4 = {"start": q4_start, "end": a["end"], "val": a["val"] - ytd["val"]}
+                        q4 = {"start": q4_start, "end": a["end"], "val": a["val"] - ytd["val"], "tag": a["tag"]}
                         chosen.append((q4, True))
 
         for f, derived in chosen:
@@ -322,20 +345,37 @@ def get_company_financials(cik, metric, period="annual", limit=8):
                 "period_end": f["end"],
                 "value": f["val"],
                 "display": display(f["val"], m["unit"]),
+                "xbrl_tag": f["tag"],
             }
             if derived:
                 row["note"] = "第四季没有单独公布，由全年减前三季累计算出"
             rows.append(row)
         rows.sort(key=lambda r: r["period_end"], reverse=True)
 
+    # 只列出真的有贡献数字的科目名称（有些 tag 的期间全部和较新的重复，等于没用到）
+    tags_used = [t for t in tags_used if any(r["xbrl_tag"] == t for r in rows)]
+    date_key = "date" if m["kind"] == "stock" else "period_end"
     result = {
         "company": company,
         "metric": m["name"],
-        "xbrl_tag": best_tag,
+        "xbrl_tags": tags_used,  # 用到的科目名称，第一个是目前在用的
         "unit": m["unit"],
         "period": "年度" if period == "annual" else "单季",
         "values": rows[:limit],
+        # 告诉模型资料涵盖到哪里，免得把"只列出一部分"当成"只有这些"
+        "coverage": {
+            "earliest_available": rows[-1][date_key] if rows else None,
+            "total_periods": len(rows),
+            "more_available": len(rows) > limit,
+        },
     }
+    if len(rows) > limit:
+        result["coverage"]["note"] = (
+            f"共有 {len(rows)} 期，只列出最新的 {limit} 期；最早可以查到 {rows[-1][date_key]}，"
+            "需要更早的请把 limit 调大（最多 20）"
+        )
+    if len(tags_used) > 1:
+        result["tags_note"] = "公司中途换过科目名称，不同期间的数字来自不同名称，已合并；每一期的 xbrl_tag 标明来源"
     if period == "quarterly" and m["kind"] == "flow" and m["unit"] != "USD":
         result["note"] = "第四季的每股收益没有单独公布，也不能用全年减前三季推算，所以单季数据会缺第四季"
     return result

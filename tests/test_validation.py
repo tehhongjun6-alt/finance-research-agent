@@ -636,4 +636,51 @@ assert r["filings"] == []
 assert r["coverage"]["edgar_history_starts"] == "1994-01-26" and "1994-01-26" in r["coverage"]["note"]
 print("  ✓ 查 EDGAR 以前的年份：没有文件，并说明资料从 1994 年开始")
 
+
+# ========== 14. 财务数字：合并换过名字的科目 ==========
+print("\n=== 14. 财务数字合并科目 ===")
+
+
+def _fy(y):
+    """苹果式财年：上一年 10 月初到当年 9 月底"""
+    return f"{y - 1}-10-01", f"{y}-09-28"
+
+
+_NEW, _OLD = "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"
+_fake_facts = {
+    # 新名称：FY2018-FY2026；旧名称：FY2008-FY2018（FY2018 两边都有、数字一样）
+    _NEW: [{"start": _fy(y)[0], "end": _fy(y)[1], "val": y * 1000, "form": "10-K", "filed": f"{y}-11-01"}
+           for y in range(2018, 2027)],
+    _OLD: [{"start": _fy(y)[0], "end": _fy(y)[1], "val": y * 1000, "form": "10-K", "filed": f"{y}-11-01"}
+           for y in range(2008, 2019)],
+    # 资产：同一天的余额在年报和下一季的季报里都会出现（季报比较晚提交）
+    "Assets": [f for y in range(2020, 2023) for f in (
+        {"end": f"{y}-09-28", "val": y, "form": "10-K", "filed": f"{y}-11-01"},
+        {"end": f"{y}-09-28", "val": y, "form": "10-Q", "filed": f"{y + 1}-02-01"},
+    )],
+}
+sec_mod.fetch_tag = lambda cik, tag, unit: ("Apple Inc.", _fake_facts.get(tag, []))
+
+r = sec_mod.get_company_financials("320193", "revenue", limit=20)
+ends = [v["period_end"][:4] for v in r["values"]]
+assert ends == [str(y) for y in range(2026, 2007, -1)], ends
+assert r["values"][0]["xbrl_tag"] == _NEW and r["values"][-1]["xbrl_tag"] == _OLD
+assert [v for v in r["values"] if v["period_end"].startswith("2018")][0]["xbrl_tag"] == _NEW  # 重复期间用新名称
+assert r["xbrl_tags"] == [_NEW, _OLD] and "tags_note" in r
+print(f"  ✓ 营收合并两个科目名称：{len(ends)} 年（FY2008-FY2026），重复的 FY2018 用新名称")
+
+r = sec_mod.get_company_financials("320193", "revenue", limit=5)
+assert len(r["values"]) == 5 and r["coverage"]["more_available"] is True
+assert r["coverage"]["earliest_available"].startswith("2008") and "2008" in r["coverage"]["note"]
+print("  ✓ 只列 5 年时，会说明共有 19 期、最早到 2008 年")
+
+r = sec_mod.get_company_financials("320193", "total_assets", limit=10)
+assert [v["date"][:4] for v in r["values"]] == ["2022", "2021", "2020"]
+print("  ✓ 资产年度值：季报重复列出同一天的余额，年报那一年不会被弄丢")
+
+_fake_facts[_OLD] = [{"start": _fy(2018)[0], "end": _fy(2018)[1], "val": 1, "form": "10-K", "filed": "2018-11-01"}]
+r = sec_mod.get_company_financials("320193", "revenue", limit=20)
+assert r["xbrl_tags"] == [_NEW] and "tags_note" not in r
+print("  ✓ 旧名称没有贡献任何一期时，不会误报换过名称")
+
 print("\n全部通过 ✅")
