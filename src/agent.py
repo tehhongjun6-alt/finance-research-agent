@@ -157,7 +157,7 @@ def run_agent(question, memory=None):
         step += 1
         print(f"\n[第 {step} 轮] 调用模型...")
 
-        # 停止条件 1：模型或中转站坏掉，直接停，不重试
+        # 停止条件 1：模型或中转站坏掉（call_model 里已经重试过暂时的问题），停止
         try:
             data = call_model(messages, TOOLS)
         except Exception as e:
@@ -167,7 +167,8 @@ def run_agent(question, memory=None):
         message = choice["message"]
         messages.append(message)
 
-        if choice["finish_reason"] != "tool_calls":
+        # 看消息里有没有工具调用，不看 finish_reason：有些中转站带了工具调用却回 "stop"
+        if not message.get("tool_calls"):
             # 4b：模型交出最终答案，先检查格式
             answer, errors = parse_answer(message["content"])
             if not errors:

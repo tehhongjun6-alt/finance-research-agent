@@ -1,9 +1,44 @@
 """和模型通信的唯一入口。换中转站或换模型，只需要改 .env。"""
+import time
+
 import requests
 
 from config import BASE_URL, API_KEY, MODEL
 import recorder
 from tracing import observe, update_generation
+
+# 中转站偶尔出错（限速、502、超时）时，等一下再试。每个数字是重试前等几秒
+RETRY_WAITS = [3, 10]
+# 这些状态码代表"暂时的问题"，值得重试；400、401 这类是请求本身有错，重试也没用
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def post_with_retry(body):
+    """送出请求；遇到暂时的问题就等一下重试，最多重试 len(RETRY_WAITS) 次。"""
+    for attempt in range(len(RETRY_WAITS) + 1):
+        last_try = attempt == len(RETRY_WAITS)
+        try:
+            resp = requests.post(
+                f"{BASE_URL}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+                timeout=300,
+            )
+        except (requests.Timeout, requests.ConnectionError) as e:
+            if last_try:
+                raise RuntimeError(f"连不上中转站（已重试 {attempt} 次）：{type(e).__name__}") from None
+            problem = type(e).__name__
+        else:
+            if resp.status_code not in RETRYABLE_STATUS or last_try:
+                return resp
+            problem = f"HTTP {resp.status_code}"
+        wait = RETRY_WAITS[attempt]
+        print(f"  ↻ 模型调用遇到 {problem}，{wait} 秒后重试（第 {attempt + 1} 次）")
+        time.sleep(wait)
+
 
 # as_type="generation"：Langfuse 会当作模型调用，显示 model 和 token 用量
 # 不自动记录输入：tools 说明书每次都一样又很长，只记 messages
@@ -16,20 +51,14 @@ def call_model(messages, tools=None, response_format=None):
     if response_format:
         body["response_format"] = response_format
 
-    resp = requests.post(
-        f"{BASE_URL}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {API_KEY}",
-            "Content-Type": "application/json",
-        },
-        json=body,
-        timeout=300,
-    )
+    resp = post_with_retry(body)
     if resp.status_code != 200:
         update_generation(level="ERROR", status_message=f"HTTP {resp.status_code}")
         raise RuntimeError(f"模型调用失败 {resp.status_code}: {resp.text}")
 
     data = resp.json()
+    if not data.get("choices"):
+        raise RuntimeError(f"中转站的回复里没有 choices：{str(data)[:300]}")
     # 用 requests 调用，Langfuse 不会自己知道 token 用量，要手动交给它
     usage = data.get("usage") or {}
     recorder.model_call(usage)  # 给 eval 用；平常没开，不做任何事

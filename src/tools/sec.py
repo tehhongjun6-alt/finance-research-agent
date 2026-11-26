@@ -83,14 +83,25 @@ METRICS = {
 _ticker_table = None  # 对照表很大（约 800KB），下载一次就存在这里，不用每次重下
 
 
+class SecNotFound(RuntimeError):
+    """SEC 回 404：资料真的不存在（例如公司没用过某个科目 tag）。"""
+
+
+def sec_status_error(status):
+    """404 以外的错误：说清楚是 SEC 那边的问题，不是"没有数据"。"""
+    if status in (403, 429):
+        return RuntimeError(f"SEC 暂时拒绝请求（{status}，通常是限速），请稍后再试；这不代表没有数据")
+    return RuntimeError(f"SEC 返回 {status}，暂时查不到；这不代表没有数据")
+
+
 def sec_get(url):
     if not SEC_USER_AGENT:
         raise RuntimeError("没有设置 SEC_USER_AGENT，SEC 会拒绝请求")
     resp = requests.get(url, headers={"User-Agent": SEC_USER_AGENT}, timeout=30)
     if resp.status_code == 404:
-        raise RuntimeError("SEC 找不到这个资料，请确认 CIK 是否正确")
+        raise SecNotFound("SEC 找不到这个资料，请确认 CIK 是否正确")
     if resp.status_code != 200:
-        raise RuntimeError(f"SEC 返回 {resp.status_code}")
+        raise sec_status_error(resp.status_code)
     return resp.json()
 
 
@@ -235,10 +246,14 @@ def days_between(start, end):
 
 
 def fetch_tag(cik, tag, unit):
-    """查一个 tag。公司没用过这个 tag 时 SEC 会返回 404，当作没有数据。"""
+    """查一个 tag。公司没用过这个 tag 时 SEC 会返回 404，当作没有数据。
+
+    只有 404 才当作没有数据；限速（403/429）或服务器错误要往上丢，
+    不然 agent 会把"SEC 一时出错"说成"这家公司没有这个数字"。
+    """
     try:
         data = sec_get(CONCEPT_URL.format(cik=cik, tag=tag))
-    except RuntimeError:
+    except SecNotFound:
         return None, []
     facts = [
         f for f in data["units"].get(unit, [])

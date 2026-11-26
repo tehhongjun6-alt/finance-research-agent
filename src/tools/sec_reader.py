@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import requests
 
 from config import SEC_USER_AGENT
+from .sec import sec_status_error
 
 ALLOWED_HOST = "www.sec.gov"
 ALLOWED_PATH_PREFIX = "/Archives/edgar/data/"
@@ -97,7 +98,7 @@ def fetch_text(url):
     if resp.status_code == 404:
         raise RuntimeError("SEC 找不到这份文件，请确认连结是否正确")
     if resp.status_code != 200:
-        raise RuntimeError(f"SEC 返回 {resp.status_code}")
+        raise sec_status_error(resp.status_code)
     resp.encoding = resp.encoding or "utf-8"
     return resp.text
 
