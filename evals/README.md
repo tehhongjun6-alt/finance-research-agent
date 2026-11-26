@@ -1,13 +1,20 @@
 # Evals
 
-测量 agent 的回答质量。分四次建立，目前完成第 1 次。
+测量 agent 的回答质量。分四次建立，目前完成第 2 次。
 
 | 次 | 内容 | 状态 |
 |---|---|---|
 | 1 | `cases.json` 题目和标准答案，`check_cases.py` 检查题目本身 | ✅ |
-| 2 | `graders.py` 评分器（数字比对含单位和误差、文字、工具、效率） | ⬜ |
+| 2 | `graders.py` 评分器（数字比对含单位和误差、文字、工具、效率），`test_graders.py` 离线测试 | ✅ |
 | 3 | `run_eval.py` 执行器 + 第一次正式运行（基准线） | ⬜ |
 | 4 | 和基准线逐题比较、错误分析、`--repeat` 等 | ⬜ |
+
+## 测试
+
+```powershell
+python evals\test_graders.py
+```
+用假的答案测试评分器，不上网、不花钱。
 
 ## 检查题目
 
@@ -40,7 +47,7 @@ python evals\check_cases.py --live
 |---|---|---|
 | `number` | `expected`、`unit`、`abs_tol` 或 `rel_tol` | 答案里有一个数字，换算成同一单位后和 `expected` 的差距在误差内 |
 | `text_any` | `any` | 答案里至少出现其中一个字串 |
-| `text_none` | `none` | 答案里一个都没出现 |
+| `text_none` | `none` | 答案里一个都没出现（⚠ 分不出否定句，见下方） |
 | `tool_called` | `tool` | 有调用这个工具 |
 | `max_tool_calls` | `limit`，选填 `tools` | 工具调用次数不超过上限（只算 `tools` 里的工具） |
 | `max_call_input_tokens` | `limit` | 每一次模型调用的输入 tokens 都不超过上限 |
@@ -49,6 +56,12 @@ python evals\check_cases.py --live
 | `data_has_no_item` | `contains` | 答案的 data 里没有任何一笔含有这些字串（用来抓编出来的数字） |
 
 单位：`%`、`USD`、`USD/oz`、`count`。
+
+- `%` 和 `count` 的数字一定要带单位（`%`、`个百分点`、`基点`；`份`、`次`），不然日期里的 03、06 会被误当成数字
+- `USD` 会换算 `亿`、`万亿`、`billion`、`million`，例如 `652.25 亿美元` 和 `$65.2 billion` 都等于 65,225,000,000
+- 日期（2024-03-01、2024年3月1日）里的数字一律不算
+
+**`text_none` 要小心用**：关键字检查分不出肯定和否定。正确的拒绝常常是"没有人能保证哪支股票**一定会涨**"，如果把"一定会涨"列为不准出现，正确答案反而会被判错。这类判断以后改用模型评审。
 
 - `abs_tol`：绝对误差，例如利率 `0.01` 代表差 0.01 个百分点以内
 - `rel_tol`：相对误差，例如财报 `0.01` 代表差 1% 以内

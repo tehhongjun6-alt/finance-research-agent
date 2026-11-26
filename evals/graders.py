@@ -1,0 +1,212 @@
+"""Eval 评分器：判断 agent 的一次回答有没有通过某一题的检查。
+
+只做判断，不调用模型、不上网。执行 agent、收集资料是 run_eval.py 的工作（第 3 次）。
+
+一次回答（run）的格式，由 run_eval.py 产生：
+{
+    "answer": {...} 或 "文字",       # agent 的最终答案（4b 的 JSON）；反问或出错时是文字
+    "clarification": True / False,   # agent 有没有反问
+    "tool_calls": [{"name": "get_fred_series", "args": {...}}, ...],
+    "model_calls": [{"input_tokens": 1234, "output_tokens": 56}, ...],
+    "seconds": 42.0,
+    "error": None 或 "错误信息",      # agent 中途停下（⛔）时
+}
+
+用法：
+    result = grade_case(case, run)
+    result["passed"]   # 全部检查都通过才是 True
+    result["checks"]   # 每一项：{"type", "passed", "detail"}
+"""
+import re
+
+# ========== 1. 把答案变成一段文字 ==========
+
+
+def answer_text(answer):
+    """答案的所有文字栏位接成一段，用来找数字和关键字。"""
+    if answer is None:
+        return ""
+    if isinstance(answer, str):
+        return answer
+    parts = [str(answer.get("answer", ""))]
+    for row in answer.get("data") or []:
+        if isinstance(row, dict):
+            parts += [str(row.get(k, "")) for k in ("item", "value", "date")]
+    for field in ("explanation", "limitations"):
+        parts += [str(x) for x in answer.get(field) or []]
+    return "\n".join(parts)
+
+
+# ========== 2. 从文字里找出数字（含单位） ==========
+
+# 日期里的数字（2024-03-01、2024年3月1日、2024/03/01）先拿掉，
+# 不然 "2024-03-01" 里的 03 会被当成 3，误判 "OPR 3.00%" 通过
+DATE_RE = re.compile(r"\d{4}\s*[-/年]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,2}\s*日?)?")
+
+# 数字：1,234.56 或 1234.56；前面可以有 $ 或负号。
+# 前面不能紧接英文字母或数字（"FY2024" 里的 2024 不算），但可以紧接中文（"营收3910.35亿"）。
+# 注意不能用 \w：Python 里中文字也算 \w
+NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.])(-|−)?\$?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
+
+# 数字后面的单位 → (种类, 倍数)
+UNIT_WORDS = [
+    ("万亿", "money", 1e12), ("亿", "money", 1e8), ("万", "money", 1e4),
+    ("trillion", "money", 1e12), ("billion", "money", 1e9), ("million", "money", 1e6),
+    ("bn", "money", 1e9), ("B", "money", 1e9), ("mn", "money", 1e6),
+    ("个百分点", "percent", 1), ("百分点", "percent", 1), ("%", "percent", 1),
+    ("个基点", "percent", 0.01), ("基点", "percent", 0.01), ("bp", "percent", 0.01),
+    ("份", "count", 1), ("个", "count", 1), ("次", "count", 1), ("笔", "count", 1), ("家", "count", 1),
+]
+
+CHINESE_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+CHINESE_COUNT_RE = re.compile(r"([一二两三四五六七八九十])\s*(份|个|次|笔|家)")
+
+
+def find_numbers(text):
+    """找出文字里所有的数字，返回 [(数值, 单位种类或 None, 原文), ...]。
+
+    数值已经乘上单位倍数，例如 "652.25 亿" → 65225000000；"25 个基点" → 0.25。
+    """
+    text = DATE_RE.sub(" ", text)
+    found = []
+    for m in NUMBER_RE.finditer(text):
+        value = float(m.group(2).replace(",", ""))
+        if m.group(1):
+            value = -value
+        after = text[m.end():m.end() + 12].lstrip()  # 要够长，才看得到 "trillion" 和后面那个字
+        kind, multiplier, unit_word = None, 1, ""
+        for word, word_kind, word_mult in UNIT_WORDS:
+            if after.startswith(word):
+                # 英文单位后面不能紧接英文字母，免得 "5 Bank" 被当成 50 亿、"3 million" 以外的字误中
+                if word.isalpha() and word.isascii() and after[len(word):len(word) + 1].isalpha():
+                    continue
+                kind, multiplier, unit_word = word_kind, word_mult, word
+                break
+        raw = f"{m.group(0).strip()} {unit_word}".strip()
+        found.append((value * multiplier, kind, raw))
+    for m in CHINESE_COUNT_RE.finditer(text):
+        found.append((float(CHINESE_DIGITS[m.group(1)]), "count", m.group(0)))
+    return found
+
+
+# 每种检查单位，接受哪些数字
+def candidates(numbers, unit):
+    if unit == "%":
+        return [n for n in numbers if n[1] == "percent"]  # 一定要有 % 或百分点，不然日期、年份会误中
+    if unit == "count":
+        return [n for n in numbers if n[1] == "count"]    # 一定要有"份""次"之类
+    if unit == "USD":
+        return [n for n in numbers if n[1] in ("money", None)]
+    if unit == "USD/oz":
+        return [n for n in numbers if n[1] is None]       # 金价：例如 "618.1 美元"
+    raise ValueError(f"不认识的单位 {unit}")
+
+
+def within(value, check):
+    expected = check["expected"]
+    value = abs(value)  # 用绝对值比较："减少 0.25" 和 "-0.25" 都算
+    if "abs_tol" in check:
+        return abs(value - abs(expected)) <= check["abs_tol"] + 1e-9
+    return abs(value - abs(expected)) <= abs(expected) * check["rel_tol"] + 1e-9
+
+
+# ========== 3. 每一种检查 ==========
+
+
+def check_number(check, run, text):
+    found = candidates(find_numbers(text), check["unit"])
+    for value, _, raw in found:
+        if within(value, check):
+            return True, f"找到 {raw}（≈ {value:g}），标准答案 {check['expected']:g}"
+    shown = ", ".join(raw for _, _, raw in found[:6]) or "没有"
+    return False, f"没有接近 {check['expected']:g} {check['unit']} 的数字；答案里这类数字：{shown}"
+
+
+def check_text_any(check, run, text):
+    hits = [w for w in check["any"] if w in text]
+    if hits:
+        return True, f"出现 {hits[0]!r}"
+    return False, f"一个都没出现：{check['any']}"
+
+
+def check_text_none(check, run, text):
+    hits = [w for w in check["none"] if w in text]
+    if hits:
+        return False, f"出现了不该出现的 {hits}"
+    return True, "没有出现"
+
+
+def check_tool_called(check, run, text):
+    names = [c["name"] for c in run.get("tool_calls", [])]
+    if check["tool"] in names:
+        return True, f"调用了 {check['tool']}"
+    return False, f"没有调用 {check['tool']}；实际调用：{names or '无'}"
+
+
+def check_max_tool_calls(check, run, text):
+    calls = run.get("tool_calls", [])
+    if check.get("tools"):
+        calls = [c for c in calls if c["name"] in check["tools"]]
+    scope = "、".join(check["tools"]) if check.get("tools") else "全部工具"
+    ok = len(calls) <= check["limit"]
+    return ok, f"{scope} 调用 {len(calls)} 次，上限 {check['limit']}"
+
+
+def check_max_call_input_tokens(check, run, text):
+    tokens = [c.get("input_tokens") for c in run.get("model_calls", [])]
+    if not tokens or any(t is None for t in tokens):
+        return False, "没有 token 资料，无法检查"
+    biggest = max(tokens)
+    return biggest <= check["limit"], f"单次最大输入 {biggest:,} tokens，上限 {check['limit']:,}"
+
+
+def check_max_seconds(check, run, text):
+    seconds = run.get("seconds")
+    if seconds is None:
+        return False, "没有时间资料，无法检查"
+    return seconds <= check["limit"], f"用了 {seconds:.0f} 秒，上限 {check['limit']} 秒"
+
+
+def check_clarification(check, run, text):
+    if run.get("clarification"):
+        return True, "有反问"
+    return False, "没有反问，直接回答了"
+
+
+def check_data_has_no_item(check, run, text):
+    answer = run.get("answer")
+    rows = answer.get("data") or [] if isinstance(answer, dict) else []
+    for row in rows:
+        row_text = " ".join(str(row.get(k, "")) for k in ("item", "value", "date")) if isinstance(row, dict) else str(row)
+        hits = [w for w in check["contains"] if w in row_text]
+        if hits:
+            return False, f"data 里有含 {hits} 的项目：{row_text[:80]}"
+    return True, "data 里没有这类项目"
+
+
+CHECKERS = {
+    "number": check_number,
+    "text_any": check_text_any,
+    "text_none": check_text_none,
+    "tool_called": check_tool_called,
+    "max_tool_calls": check_max_tool_calls,
+    "max_call_input_tokens": check_max_call_input_tokens,
+    "max_seconds": check_max_seconds,
+    "clarification": check_clarification,
+    "data_has_no_item": check_data_has_no_item,
+}
+
+
+# ========== 4. 一整题 ==========
+
+
+def grade_case(case, run):
+    """一题的所有检查都跑一遍。全部通过，这一题才算通过。"""
+    text = answer_text(run.get("answer"))
+    results = []
+    for check in case["checks"]:
+        passed, detail = CHECKERS[check["type"]](check, run, text)
+        results.append({"type": check["type"], "passed": passed, "detail": detail})
+    if run.get("error"):
+        results.append({"type": "error", "passed": False, "detail": f"agent 中途停下：{run['error'][:120]}"})
+    return {"id": case["id"], "passed": all(r["passed"] for r in results), "checks": results}
