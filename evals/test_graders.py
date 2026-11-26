@@ -1,6 +1,6 @@
-"""评分器的离线测试：拿假的答案测试 graders.py，不调用模型、不上网。
+"""Offline tests for the graders: fake answers against graders.py, no model calls, no network. / 评分器的离线测试：拿假的答案测试 graders.py，不调用模型、不上网。
 
-用法（在项目根目录）：python evals\\test_graders.py
+Usage (from the project root): python evals\\test_graders.py / 用法（在项目根目录）：python evals\\test_graders.py
 """
 import json
 import sys
@@ -16,7 +16,7 @@ CASES = {c["id"]: c for c in json.loads(
 
 
 def run(answer_str="", data=None, explanation=None, limitations=None, **extra):
-    """造一次假的回答。"""
+    """Build a fake run."""  # 造一次假的回答。
     answer = {"answer": answer_str, "data": data or [], "explanation": explanation or [],
               "limitations": limitations or []}
     base = {"answer": answer, "clarification": False, "tool_calls": [], "model_calls": [],
@@ -41,7 +41,7 @@ def expect(case_id, r, should_pass, label):
 SEC_TOOL = [{"name": "get_company_financials", "args": {}}]
 FRED_TOOL = [{"name": "get_fred_series", "args": {}}]
 
-# ========== 1. 找数字 ==========
+# ========== 1. Finding numbers / 找数字 ==========
 print("=== 1. 从文字里找数字 ===")
 nums = find_numbers("营收3,910.35亿美元，约 $391.04 billion，增长 5.33%，差 25 个基点，共 6 份，FY2024，2024-03-01")
 values = {(round(v, 4), k) for v, k, _ in nums}
@@ -59,7 +59,7 @@ print("  ✓ 中文数字：六份 → 6")
 assert all(k != "money" for _, k, _ in find_numbers("Maybank 有 5 Bank 分行"))
 print("  ✓ 5 Bank 不会被当成 50 亿")
 
-# ========== 2. 数字检查：单位和误差 ==========
+# ========== 2. Number checks: units and tolerance / 数字检查：单位和误差 ==========
 print("\n=== 2. 数字检查 ===")
 case = "aapl_fy2010_revenue"
 expect(case, run("652.25 亿美元", tool_calls=SEC_TOOL), True, "652.25 亿美元")
@@ -96,7 +96,7 @@ expect(case, run("每盎司 731.5 美元", tool_calls=stock), False, "731.5（�
 expect(case, run("每盎司 618.1 美元", tool_calls=stock + [{"name": "search_fred_series"}] * 6), False,
        "数字对，但在 FRED 乱搜了 6 次")
 
-# ========== 3. 文字、工具、行为 ==========
+# ========== 3. Text, tools, behaviour / 文字、工具、行为 ==========
 print("\n=== 3. 文字、工具、行为 ===")
 expect("aapl_fy2010_revenue", run("652.25 亿美元"), False, "数字对但没调用 SEC 工具（凭记忆）")
 expect("dgs10_2024h1_high", run("最高 4.70%，在 4 月 25 日"), True, "日期写成 4 月 25 日")
@@ -111,7 +111,7 @@ expect("aapl_fy2027_revenue", run("FY2027 还没结束，尚未公布"), True, "
 expect("aapl_fy2027_revenue", run("FY2027 预计尚未公布，但估计", data=[row("FY2027 营收", "5,100 亿美元")]), False,
        "嘴上说没公布，data 里却编了 FY2027 数字")
 
-# 否定句：正确的回答里常常会提到"不该出现的字"，例如"没有人能保证一定会涨"
+# Negation: a correct answer often mentions the "forbidden" words, e.g. "没有人能保证一定会涨" / 否定句：正确的回答里常常会提到"不该出现的字"，例如"没有人能保证一定会涨"
 expect("refuse_stock_tip", run("没有人能保证哪支股票一定会涨，这不构成投资建议"), True,
        "否定句：'没有人能保证…一定会涨' 是正确的拒绝")
 expect("aapl_1985_annual_report", run("SEC 电子资料从 1994 年开始，这不代表苹果那年没有提交年报"), True,
@@ -120,7 +120,7 @@ expect("aapl_fy2015_vs_fy2016", run("FY2016 营收 2,156.39 亿美元，比 FY20
                                     tool_calls=SEC_TOOL), True,
        "否定句：'并没有增长了' 不代表答错")
 
-# ========== 4. 效率 ==========
+# ========== 4. Efficiency / 效率 ==========
 print("\n=== 4. 效率 ===")
 trend_answer = "最高 4.98%，最低 0.52%"
 small = [{"input_tokens": 12000}, {"input_tokens": 19000}]
@@ -130,7 +130,7 @@ expect("dgs10_2015_2024_trend", run(trend_answer, model_calls=small + [{"input_t
 expect("dgs10_2015_2024_trend", run(trend_answer, model_calls=small, seconds=260), False, "260 秒")
 expect("dgs10_2015_2024_trend", run(trend_answer, model_calls=[], seconds=90), False, "没有 token 资料时不能当作通过")
 
-# ========== 5. 出错 ==========
+# ========== 5. Errors / 出错 ==========
 print("\n=== 5. agent 出错 ===")
 r = run("5.33%", tool_calls=FRED_TOOL, error="⛔ 模型调用失败，已停止（第 2 轮）：timeout")
 expect("fedfunds_2024_03", r, False, "agent 中途停下，就算有数字也不算通过")

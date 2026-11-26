@@ -1,4 +1,4 @@
-"""Bank Negara Malaysia OpenAPI 工具。免费，不需要 key。"""
+"""Bank Negara Malaysia OpenAPI tools. Free, no key needed."""  # Bank Negara Malaysia OpenAPI 工具。免费，不需要 key。
 import requests
 
 BNM_BASE = "https://api.bnm.gov.my/public"
@@ -11,7 +11,7 @@ def bnm_get(path):
     return resp.json()["data"]
 
 
-# ========== 工具函数 ==========
+# ========== Tool functions / 工具函数 ==========
 
 def get_opr():
     return bnm_get("/opr")
@@ -25,7 +25,7 @@ def get_exchange_rate(currency_code):
     return bnm_get(f"/exchange-rate/{currency_code.upper()}")
 
 
-# ========== 给代码用：名字 → 函数 ==========
+# ========== For code: name -> function / 给代码用：名字 → 函数 ==========
 
 TOOL_FUNCTIONS = {
     "get_opr": get_opr,
@@ -34,7 +34,7 @@ TOOL_FUNCTIONS = {
 }
 
 
-# ========== 给模型看：说明书 ==========
+# ========== For the model: tool specs / 给模型看：说明书 ==========
 
 TOOLS = [
     {

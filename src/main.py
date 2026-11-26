@@ -1,4 +1,4 @@
-"""程序入口：读用户问题 → 交给 agent → 打印答案。"""
+"""Program entry: read the user's question -> hand it to the agent -> print the answer."""  # 程序入口：读用户问题 → 交给 agent → 打印答案。
 import sys
 
 from agent import run_agent
@@ -9,20 +9,21 @@ from ppt import make_ppt
 from slides import make_slides
 from tracing import flush
 
+# The Windows terminal isn't UTF-8 by default and printing ✓ ⚠ fails; switch to UTF-8 here so PYTHONUTF8 isn't needed
 # Windows 终端默认不是 UTF-8，印 ✓ ⚠ 这类符号会报错；这里统一改成 UTF-8，就不用每次先设 PYTHONUTF8
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
 
 def main():
-    # 用法 1：python main.py "马来西亚 OPR 是多少？"  → 问一次就结束，不需要记忆
+    # Usage 1: python main.py "马来西亚 OPR 是多少？" -> ask once and exit, no memory needed / 用法 1：python main.py "马来西亚 OPR 是多少？"  → 问一次就结束，不需要记忆
     if len(sys.argv) > 1:
         question = " ".join(sys.argv[1:])
         text, _ = run_agent(question)
         print(text)
         return
 
-    # 用法 2：python main.py  → 进入对话模式，可以一直问，会记得最近几轮
+    # Usage 2: python main.py -> conversation mode, ask repeatedly, remembers recent turns / 用法 2：python main.py  → 进入对话模式，可以一直问，会记得最近几轮
     print("金融研究 Agent（输入 exit 退出，new 开新话题，summary 生成总结报告，slides 生成网页简报，ppt 生成 PPT）")
     memory = ShortMemory()
     log = ConversationLog()
@@ -66,10 +67,10 @@ def main():
         print("\n----- 回答 -----")
         print(text)
 
-        # 完整答案存进 logs/（出错也记，方便回头查问题）
+        # Save the full answer to logs/ (errors too, to help debugging later) / 完整答案存进 logs/（出错也记，方便回头查问题）
         log_path = log.add(question, answer, text)
 
-        # 出错时 answer 是 None，不记进记忆，免得错误信息干扰下一题
+        # answer is None on error; don't store it in memory so the error doesn't affect the next question / 出错时 answer 是 None，不记进记忆，免得错误信息干扰下一题
         if answer is not None:
             memory.add(question, answer)
         print(f"\n（记忆：{len(memory)} 轮，{memory.total_chars()} 字｜记录：logs/{log_path.name}）")
@@ -79,5 +80,5 @@ if __name__ == "__main__":
     try:
         main()
     finally:
-        # Langfuse 在背景批次送数据，结束前一定要送完，否则最后一批会遗失
+        # Langfuse sends data in background batches; flush before exit or the last batch is lost / Langfuse 在背景批次送数据，结束前一定要送完，否则最后一批会遗失
         flush()

@@ -1,7 +1,8 @@
-"""个股股价工具：用 Twelve Data 查美股每日股价。
+"""Stock price tool: daily US stock prices from Twelve Data. / 个股股价工具：用 Twelve Data 查美股每日股价。
 
+Get a free key at https://twelvedata.com/pricing (Basic free plan) and put it in .env as TWELVE_DATA_API_KEY.
 免费 key 在 https://twelvedata.com/pricing 申请（Basic 免费方案），写进 .env 的 TWELVE_DATA_API_KEY。
-免费方案有每分钟和每天的次数限制，所以一个问题里同一只股票尽量只查一次。
+The free plan has per-minute and per-day limits, so query each stock only once per question if possible. / 免费方案有每分钟和每天的次数限制，所以一个问题里同一只股票尽量只查一次。
 """
 from datetime import date, timedelta
 
@@ -11,7 +12,9 @@ from config import TWELVE_DATA_API_KEY
 from tools.downsample import downsample
 
 TD_URL = "https://api.twelvedata.com/time_series"
+# Twelve Data returns at most 5,000 rows at a time; beyond that it gives only the newest 5,000
 TD_MAX_ROWS = 5000  # Twelve Data 一次最多给 5,000 笔，超过时只给最新的 5,000 笔
+# Max number of chunks: 4 x 5,000 trading days is about 80 years, and it avoids using up the free quota
 MAX_CHUNKS = 4      # 最多分几次拿：4 × 5,000 个交易日约 80 年，也避免用光免费额度
 
 
@@ -22,9 +25,10 @@ def td_get(params):
     try:
         resp = requests.get(TD_URL, params=params, timeout=30)
     except requests.RequestException as e:
+        # Network error messages include the full URL (with apikey); keep only the error type and cut the exception chain
         # 网络错误的信息会带完整网址（含 apikey），只留错误类型，并切断错误链
         raise RuntimeError(f"连不上 Twelve Data（{type(e).__name__}），请检查网络后再试") from None
-    # 不用 raise_for_status：它的错误信息会带出完整网址，等于把 key 印出来
+    # No raise_for_status: its message includes the full URL, which would print the key / 不用 raise_for_status：它的错误信息会带出完整网址，等于把 key 印出来
     if resp.status_code == 401:
         raise RuntimeError("Twelve Data 的 key 无效，或这个股票不在你的方案范围内")
     if resp.status_code == 429:
@@ -33,7 +37,7 @@ def td_get(params):
         raise RuntimeError(f"Twelve Data 返回 {resp.status_code}")
     data = resp.json()
 
-    # Twelve Data 出错时也常常是 200，错误写在 JSON 里
+    # Twelve Data often returns 200 even on errors, with the error in the JSON / Twelve Data 出错时也常常是 200，错误写在 JSON 里
     if data.get("status") == "error":
         code = data.get("code")
         message = data.get("message", "")
@@ -46,8 +50,8 @@ def td_get(params):
 
 
 def merge_candles(rows):
-    """把一期（例如一周、一个月）的每日价格合并成一根：
-    开盘取第一天，收盘取最后一天，最高最低取整期的极值，成交量加总。"""
+    """Merge one period's daily prices (e.g. a week or a month) into one candle: / 把一期（例如一周、一个月）的每日价格合并成一根：
+    Open from the first day, close from the last, high and low from the period's extremes, volume summed. / 开盘取第一天，收盘取最后一天，最高最低取整期的极值，成交量加总。"""
     return {
         "date": rows[-1]["date"],
         "open": rows[0]["open"],
@@ -59,11 +63,12 @@ def merge_candles(rows):
 
 
 def fetch_in_chunks(params, start_date):
-    """期间超过 5,000 个交易日时分段拿。
+    """Fetch in chunks when the range exceeds 5,000 trading days. / 期间超过 5,000 个交易日时分段拿。
 
-    Twelve Data 超过上限时只给最新的 5,000 笔，所以由新往旧拿：
+    Past the cap Twelve Data returns only the newest 5,000 rows, so fetch newest to oldest: / Twelve Data 超过上限时只给最新的 5,000 笔，所以由新往旧拿：
+    the next chunk's end_date is the previous chunk's earliest day (end_date is exclusive, so they join without overlap).
     下一段的 end_date 设成上一段最早的那天（end_date 不包含当天，刚好接上不重叠）。
-    返回 (第一段的完整回复, 由旧到新的全部数据, 有没有拿到 start_date)。
+    Returns (full reply of the first chunk, all rows oldest to newest, whether start_date was reached). / 返回 (第一段的完整回复, 由旧到新的全部数据, 有没有拿到 start_date)。
     """
     first_data = None
     values = []
@@ -76,14 +81,14 @@ def fetch_in_chunks(params, start_date):
             data = td_get(chunk_params)
         except RuntimeError:
             if first_data is None:
-                raise  # 第一段就失败，是真的出错
-            break  # 后面的段失败，通常是更早没有资料了，用已经拿到的
+                raise  # The first chunk failing is a real error / 第一段就失败，是真的出错
+            break  # A later chunk failing usually means no older data; use what we have / 后面的段失败，通常是更早没有资料了，用已经拿到的
         first_data = first_data or data
         chunk = data.get("values") or []
         chunk.sort(key=lambda r: r["datetime"])
         values = chunk + values
         if len(chunk) < TD_MAX_ROWS or not chunk:
-            return first_data, values, True  # 这段没满，代表已经拿到最早的了
+            return first_data, values, True  # This chunk isn't full, so we already have the earliest data / 这段没满，代表已经拿到最早的了
         earliest = chunk[0]["datetime"][:10]
         if earliest <= start_date:
             return first_data, values, True
@@ -92,10 +97,10 @@ def fetch_in_chunks(params, start_date):
 
 
 def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
-    """查一只美股（或黄金、白银）的股价。
+    """Get prices for one US stock (or gold, silver). / 查一只美股（或黄金、白银）的股价。
 
-    不给日期：回传最近 limit 个交易日
-    给日期：回传这段期间；超过 150 个交易日就自动降频成每周或每月
+    No dates: return the latest limit trading days / 不给日期：回传最近 limit 个交易日
+    With dates: return that period; over 150 trading days is downsampled to weekly or monthly / 给日期：回传这段期间；超过 150 个交易日就自动降频成每周或每月
     """
     ticker = ticker.strip().upper()
     params = {"symbol": ticker, "interval": "1day", "order": "ASC"}
@@ -103,8 +108,8 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
         if start_date:
             params["start_date"] = start_date
         if end_date:
-            # Twelve Data 的 end_date 不包含当天（查到 11-25 只会回传到 11-24），
-            # 所以多加一天，让"到 11-25"真的包含 11-25
+            # Twelve Data's end_date is exclusive (asking up to 11-25 returns up to 11-24), / Twelve Data 的 end_date 不包含当天（查到 11-25 只会回传到 11-24），
+            # so add one day to make "up to 11-25" really include 11-25 / 所以多加一天，让"到 11-25"真的包含 11-25
             next_day = date.fromisoformat(end_date) + timedelta(days=1)
             params["end_date"] = next_day.isoformat()
         params["outputsize"] = TD_MAX_ROWS
@@ -130,9 +135,9 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
             "close": round(float(row["close"]), 4),
             "volume": int(float(row.get("volume") or 0)),
         })
-    prices.sort(key=lambda p: p["date"])  # 保险起见再排一次，由旧到新
+    prices.sort(key=lambda p: p["date"])  # Sort again to be safe, oldest to newest / 保险起见再排一次，由旧到新
     if end_date:
-        prices = [p for p in prices if p["date"] <= end_date]  # 多加的那一天不要算进去
+        prices = [p for p in prices if p["date"] <= end_date]  # Don't count the extra day / 多加的那一天不要算进去
     if not prices:
         raise RuntimeError(f"{ticker} 在这段期间没有股价资料")
 
@@ -141,6 +146,7 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
     lowest = min(prices, key=lambda p: p["low"])
     meta = data.get("meta", {})
 
+    # summary was already computed from full daily data; downsampling only now keeps changes, highs and lows accurate
     # summary 已经用完整的每日数据算好了，这里才降频，所以涨跌幅、最高最低不会失真
     sampled, frequency = downsample(prices, merge=merge_candles)
     notes = ["期间如有拆股或分红，长期比较时价格可能需要调整"]
@@ -161,7 +167,7 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
         "exchange": meta.get("exchange"),
         "currency": meta.get("currency"),
         "source": "Twelve Data",
-        # 程序先算好，模型不用自己算，比较不会算错
+        # Computed by code so the model doesn't have to, and is less likely to get it wrong / 程序先算好，模型不用自己算，比较不会算错
         "summary": {
             "start_date": first["date"],
             "start_close": first["close"],

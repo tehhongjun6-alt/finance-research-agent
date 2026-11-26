@@ -1,16 +1,18 @@
-"""PPT 版简报：把一次对话（logs/ 里的一个文件）做成 .pptx，风格跟网页简报一样活泼。
+"""PPT deck: turn one conversation (one file in logs/) into a .pptx, as lively as the web slides. / PPT 版简报：把一次对话（logs/ 里的一个文件）做成 .pptx，风格跟网页简报一样活泼。
 
-内容和网页简报（slides.py）共用同一份骨架：
-- 标题、重点、数字卡、事件：slides.make_plan()（模型给，程序检查过）
-- 股价：slides.fetch_prices()（程序自己调用工具）
-- 数据表、来源、限制：report.collect()（直接从记录搬）
-这里只负责"画成 PPT"。
+Shares the same skeleton as the web slides (slides.py): / 内容和网页简报（slides.py）共用同一份骨架：
+- Title, highlights, number cards, events: slides.make_plan() (from the model, checked by code) / - 标题、重点、数字卡、事件：slides.make_plan()（模型给，程序检查过）
+- Stock prices: slides.fetch_prices() (code calls the tool itself) / - 股价：slides.fetch_prices()（程序自己调用工具）
+- Data table, sources, limitations: report.collect() (copied straight from the log) / - 数据表、来源、限制：report.collect()（直接从记录搬）
+This file only "draws the PPT". / 这里只负责"画成 PPT"。
 
+Animation: PowerPoint's Morph transition between slides. Background circles and titles use the same name on every slide,
 动效：每页之间用 PowerPoint 的「平滑（Morph）」切换。背景圆圈和标题在每一页用同一个名字，
+so PowerPoint slides, recolours and resizes them on page turn. Older PowerPoint without Morph falls back to Fade.
 翻页时 PowerPoint 会让它们滑动、变色、变大小。旧版 PowerPoint 不支持 Morph，会自动退回「淡入淡出」。
 
-用法：
-    path = make_ppt("logs/2026-11-26_161153.jsonl")   # → reports/2026-11-26_161153_简报.pptx
+Usage: / 用法：
+    path = make_ppt("logs/2026-11-26_161153.jsonl")   # -> reports/2026-11-26_161153_简报.pptx
 """
 from pathlib import Path
 
@@ -27,13 +29,14 @@ from report import REPORT_DIR, collect, load_log
 from slides import BIG_MOVE_PCT, ROWS_PER_PAGE, THEMES, fetch_prices, make_plan, tone
 
 W, H = Inches(13.333), Inches(7.5)  # 16:9
-FONT = "Microsoft YaHei"            # Windows / Office 都有；别的电脑没有会自动换字体
-NUM_FONT = "Arial Black"            # 粗的数字
+FONT = "Microsoft YaHei"            # Available on Windows / Office; other computers fall back to another font / Windows / Office 都有；别的电脑没有会自动换字体
+NUM_FONT = "Arial Black"            # Bold font for numbers / 粗的数字
 WHITE = RGBColor(0xFF, 0xFF, 0xFF)
 RED, GREEN = RGBColor(0xEF, 0x23, 0x3C), RGBColor(0x06, 0xA7, 0x7D)
 
+# Background circles: 4 per slide with fixed names (starting with !!); Morph moves same-named circles on page turn
 # 背景圆圈：每页 4 个，名字固定（!!开头），Morph 会让同名的圆圈在翻页时移动
-CIRCLES = [  # (left, top, 直径) 单位英寸；负数代表超出画面一部分
+CIRCLES = [  # (left, top, diameter) in inches; negative means partly off-screen / (left, top, 直径) 单位英寸；负数代表超出画面一部分
     [(-1.2, -1.5, 4.8), (10.6, 4.4, 4.6), (11.8, 0.5, 1.2), (0.6, 6.0, 0.8)],
     [(10.8, -1.6, 4.2), (-1.5, 4.6, 4.8), (9.0, 6.2, 1.0), (0.5, 0.6, 0.9)],
     [(9.8, 4.6, 4.8), (-1.4, -1.2, 3.8), (5.2, 6.6, 1.1), (12.0, 1.6, 0.8)],
@@ -44,7 +47,7 @@ def rgb(hex_color):
     return RGBColor.from_string(hex_color.lstrip("#"))
 
 
-# ========== 小工具：画形状、写文字 ==========
+# ========== Helpers: draw shapes, write text / 小工具：画形状、写文字 ==========
 def box(slide, left, top, width, height, fill=None, line=None, line_w=3, shape=MSO_SHAPE.ROUNDED_RECTANGLE,
         radius=0.18, name=None):
     s = slide.shapes.add_shape(shape, Inches(left), Inches(top), Inches(width), Inches(height))
@@ -67,14 +70,16 @@ def box(slide, left, top, width, height, fill=None, line=None, line_w=3, shape=M
 
 
 def card(slide, left, top, width, height, ink, shadow, fill=WHITE, offset=0.12, name=None):
-    """白色圆角卡片 + 右下方一块实心"影子"（社交媒体资讯图常见的贴纸感）。"""
+    # 白色圆角卡片 + 右下方一块实心"影子"（社交媒体资讯图常见的贴纸感）。
+    """White rounded card + a solid "shadow" offset to the bottom right (the sticker look of social-media infographics)."""
     box(slide, left + offset, top + offset, width, height, fill=shadow)
     return box(slide, left, top, width, height, fill=fill, line=ink, name=name)
 
 
 def text(shape_or_slide, s, size, color, bold=False, font=FONT, align=PP_ALIGN.LEFT,
          box_args=None, anchor=MSO_ANCHOR.TOP, name=None):
-    """在一个形状里写字；传 box_args=(left, top, width, height) 就新增一个文字框。"""
+    # 在一个形状里写字；传 box_args=(left, top, width, height) 就新增一个文字框。
+    """Write text in a shape; pass box_args=(left, top, width, height) to add a new text box."""
     if box_args is not None:
         l, t, w, h = box_args
         shape = shape_or_slide.shapes.add_textbox(Inches(l), Inches(t), Inches(w), Inches(h))
@@ -97,7 +102,7 @@ def text(shape_or_slide, s, size, color, bold=False, font=FONT, align=PP_ALIGN.L
         run.font.bold = bold
         run.font.name = font
         run.font.color.rgb = color
-        # 中文字型要另外指定（PowerPoint 会分开存"西文字体"和"东亚字体"）
+        # Chinese font must be set separately (PowerPoint stores "Latin font" and "East Asian font" apart) / 中文字型要另外指定（PowerPoint 会分开存"西文字体"和"东亚字体"）
         rpr = run._r.get_or_add_rPr()
         ea = rpr.find("{http://schemas.openxmlformats.org/drawingml/2006/main}ea")
         if ea is None:
@@ -111,13 +116,14 @@ def is_cjk(ch):
 
 
 def text_width(s, size):
-    """估计一行字有多宽（英寸）：中文字约 1 个字高，英文数字约 0.6 个。"""
+    # 估计一行字有多宽（英寸）：中文字约 1 个字高，英文数字约 0.6 个。
+    """Estimate a line's width in inches: a Chinese char is about 1 font height, Latin letters and digits about 0.6."""
     ems = sum(1.0 if is_cjk(ch) else 0.62 for ch in str(s))
     return ems * size / 72
 
 
 def pill(slide, left, top, s, fill, color, size=14, name=None):
-    """胶囊标签：宽度按文字长度算，不换行。"""
+    """Pill label: width based on text length, no wrapping."""  # 胶囊标签：宽度按文字长度算，不换行。
     width = text_width(s, size) + 0.55
     b = box(slide, left, top, width, 0.45, fill=fill, radius=0.5, name=name)
     text(b, s, size, color, bold=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
@@ -125,7 +131,7 @@ def pill(slide, left, top, s, fill, color, size=14, name=None):
     return b
 
 
-# ========== 每一页的底：背景色 + 圆圈 + Morph 切换 ==========
+# ========== Base of every slide: background colour + circles + Morph transition / 每一页的底：背景色 + 圆圈 + Morph 切换 ==========
 MORPH_XML = (
     '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
     '<mc:Choice xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" Requires="p159">'
@@ -137,7 +143,8 @@ MORPH_XML = (
 
 
 def add_morph(slide):
-    """在投影片 XML 里加上 Morph 切换（python-pptx 没有这个功能，所以直接写 XML）。"""
+    # 在投影片 XML 里加上 Morph 切换（python-pptx 没有这个功能，所以直接写 XML）。
+    """Add a Morph transition to the slide XML (python-pptx lacks this, so write the XML directly)."""
     sld = slide._element
     clr = sld.find("{http://schemas.openxmlformats.org/presentationml/2006/main}clrMapOvr")
     node = etree.fromstring(MORPH_XML)
@@ -148,9 +155,10 @@ def add_morph(slide):
 
 
 def new_slide(prs, n):
-    """新增第 n 页：铺背景色、画 4 个圆圈；返回 (slide, 主色, 强调色, 背景色)。"""
+    # 新增第 n 页：铺背景色、画 4 个圆圈；返回 (slide, 主色, 强调色, 背景色)。
+    """Add slide n: fill the background, draw 4 circles; returns (slide, main colour, accent colour, background colour)."""
     bg, ink, accent, colors = THEMES[n % len(THEMES)]
-    slide = prs.slides.add_slide(prs.slide_layouts[6])  # 空白版面
+    slide = prs.slides.add_slide(prs.slide_layouts[6])  # Blank layout / 空白版面
     slide.background.fill.solid()
     slide.background.fill.fore_color.rgb = rgb(bg)
 
@@ -158,7 +166,7 @@ def new_slide(prs, n):
         c = slide.shapes.add_shape(MSO_SHAPE.OVAL, Inches(left), Inches(top), Inches(size), Inches(size))
         c.name = f"!!circle{k}"
         c.shadow.inherit = False
-        if k == 1:  # 第二个画成空心圆环
+        if k == 1:  # Draw the second one as a hollow ring / 第二个画成空心圆环
             c.fill.background()
             c.line.color.rgb = rgb(colors[k % len(colors)])
             c.line.width = Pt(14)
@@ -175,15 +183,15 @@ def header(slide, tag, title, ink, bg):
     text(slide, title, 40, ink, bold=True, box_args=(0.8, 1.2, 11.5, 0.9), name="!!title")
 
 
-# ========== 各种页面 ==========
+# ========== Page types / 各种页面 ==========
 def cover(prs, n, plan, records):
     slide, ink, accent, bg = new_slide(prs, n)
     pill(slide, 0.9, 1.9, "金融研究 Agent", ink, bg, size=16, name="!!tag")
     title = plan["title"]
-    # 彩色"阴影字"：先放一层强调色，再叠一层主色，错开一点
+    # Coloured "shadow text": an accent-colour layer first, then the main colour slightly offset on top / 彩色"阴影字"：先放一层强调色，再叠一层主色，错开一点
     text(slide, title, 60, accent, bold=True, box_args=(0.86, 2.56, 11.5, 1.6))
     text(slide, title, 60, ink, bold=True, box_args=(0.8, 2.5, 11.5, 1.6), name="!!title")
-    for k in range(5):  # 虚线装饰
+    for k in range(5):  # Dashed decoration / 虚线装饰
         box(slide, 0.95 + k * 0.55, 4.25, 0.4, 0.14, fill=ink, radius=0.5)
     date = records[0].get("time", "")[:10]
     x = 0.9
@@ -207,6 +215,7 @@ def highlights(prs, n, plan):
         c = card(slide, left, 2.8, width, 2.6, ink, ink, fill=fill, offset=0.16)
         c.rotation = (-2, 1.5, -1)[i % 3]
         text(slide, h["label"], 18, ink, bold=True, box_args=(left + 0.2, 3.05, width - 0.4, 0.5))
+        # Scale font size to card width so the number fits on one line (Arial Black is wide, leave extra room)
         # 字号按卡片宽度缩放，保证数字一行放得下（Arial Black 比一般字宽，多留一点）
         size = min(54, int((width - 0.6) * 72 / (text_width(h["value"], 1) * 72 * 1.25)))
         t_box = text(slide, h["value"], size, color, bold=True, font=NUM_FONT,
@@ -247,7 +256,8 @@ def timeline(prs, n, plan):
 
 
 def chart_page(prs, n, prices):
-    """股价图：用 PowerPoint 原生图表（点开可以改颜色、看数据），大涨大跌的日子标出来。"""
+    # 股价图：用 PowerPoint 原生图表（点开可以改颜色、看数据），大涨大跌的日子标出来。
+    """Price chart: native PowerPoint chart (click to recolour or see data), with big up/down days marked."""
     slide, ink, accent, bg = new_slide(prs, n)
     header(slide, "走势图", f'{prices["ticker"]} 每日收盘价（{prices.get("currency") or "USD"}）', ink, bg)
     card(slide, 0.85, 2.2, 11.6, 4.4, ink, accent, offset=0.15)
@@ -275,7 +285,7 @@ def chart_page(prs, n, prices):
     chart.value_axis.maximum_scale = round(hi * 1.05, -1) + 10
 
     closes = [p["close"] for p in ps]
-    for i in range(1, len(closes)):  # 单日大涨大跌：程序自己算，标圆点和百分比
+    for i in range(1, len(closes)):  # Big single-day moves: computed by code, marked with a dot and percentage / 单日大涨大跌：程序自己算，标圆点和百分比
         pct = (closes[i] / closes[i - 1] - 1) * 100
         if abs(pct) >= BIG_MOVE_PCT:
             color = GREEN if pct > 0 else RED
@@ -344,7 +354,7 @@ def notes_page(prs, n, links, limitations):
     text(slide, "以上为资料整理，不构成投资建议。", 13, ink, bold=True, box_args=(0.85, 6.85, 11.6, 0.4))
 
 
-# ========== 组起来 ==========
+# ========== Putting it together / 组起来 ==========
 def build_ppt(records, plan, prices):
     data, links, limitations = collect(records)
     prs = Presentation()
@@ -377,7 +387,8 @@ def build_ppt(records, plan, prices):
 
 
 def make_ppt(log_path, report_dir=REPORT_DIR):
-    """读一份对话记录 → 写一份 .pptx，返回路径；没有可用内容就返回 None。"""
+    # 读一份对话记录 → 写一份 .pptx，返回路径；没有可用内容就返回 None。
+    """Read one conversation log -> write one .pptx and return its path; returns None if there is no usable content."""
     log_path = Path(log_path)
     records = load_log(log_path)
     if not records:
@@ -395,7 +406,7 @@ def make_ppt(log_path, report_dir=REPORT_DIR):
 
 
 if __name__ == "__main__":
-    # 单独用：python src/ppt.py logs/2026-11-26_161153.jsonl
+    # Standalone: python src/ppt.py logs/2026-11-26_161153.jsonl / 单独用：python src/ppt.py logs/2026-11-26_161153.jsonl
     import sys
     sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) != 2:

@@ -1,4 +1,5 @@
-"""规划器：在动手查数据之前，先让模型把问题拆成研究计划（结构化 JSON）。"""
+# 规划器：在动手查数据之前，先让模型把问题拆成研究计划（结构化 JSON）。
+"""Planner: before fetching any data, have the model break the question into a research plan (structured JSON)."""
 import json
 from datetime import date
 from pathlib import Path
@@ -11,7 +12,8 @@ PLANNER_PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(en
 
 
 def tool_list_text():
-    """从 TOOLS 自动生成工具清单（含参数），加了新工具 planner 也会知道。"""
+    # 从 TOOLS 自动生成工具清单（含参数），加了新工具 planner 也会知道。
+    """Build the tool list (with parameters) from TOOLS automatically, so the planner knows about new tools."""
     lines = []
     for t in TOOLS:
         fn = t["function"]
@@ -20,7 +22,7 @@ def tool_list_text():
 
         params = []
         for name, spec in props.items():
-            mark = "" if name in required else "?"   # ? 表示选填
+            mark = "" if name in required else "?"   # ? marks optional / ? 表示选填
             params.append(f"{name}{mark}: {spec.get('type', 'any')}")
 
         lines.append(f"- {fn['name']}({', '.join(params)}): {fn['description']}")
@@ -28,7 +30,7 @@ def tool_list_text():
 
 
 def parse_json(text):
-    """模型有时会把 JSON 包在 ```json ... ``` 里，先去掉再解析。"""
+    """The model sometimes wraps JSON in ```json ... ```; strip it before parsing."""  # 模型有时会把 JSON 包在 ```json ... ``` 里，先去掉再解析。
     text = text.strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[1].rsplit("```", 1)[0]
@@ -36,7 +38,7 @@ def parse_json(text):
 
 
 def validate_plan(plan):
-    """手写校验：检查模型给的 JSON 是不是我们要的形状。"""
+    """Hand-written validation: check the model's JSON has the shape we want."""  # 手写校验：检查模型给的 JSON 是不是我们要的形状。
     if not isinstance(plan, dict):
         raise ValueError("计划不是 JSON 对象")
     if not isinstance(plan.get("goal"), str):
@@ -57,7 +59,7 @@ def validate_plan(plan):
         tools = sq.get("tools", [])
         unknown = [t for t in tools if t not in TOOL_FUNCTIONS]
         if unknown:
-            # 模型编了不存在的工具：去掉它，但不让整个计划作废
+            # The model made up a tool that doesn't exist: drop it, but don't throw away the whole plan / 模型编了不存在的工具：去掉它，但不让整个计划作废
             print(f"  ⚠ 计划里有不存在的工具，已移除: {unknown}")
             sq["tools"] = [t for t in tools if t in TOOL_FUNCTIONS]
 
@@ -66,7 +68,8 @@ def validate_plan(plan):
 
 @observe(as_type="chain", name="planner")
 def make_plan(question, history_text=""):
-    """history_text：短期记忆转成的文字（memory.to_text()），用来补完整"那利润呢？"这类追问。"""
+    # history_text：短期记忆转成的文字（memory.to_text()），用来补完整"那利润呢？"这类追问。
+    """history_text: short-term memory as text (memory.to_text()), used to complete follow-ups like "那利润呢？"."""
     prompt = (
         PLANNER_PROMPT
         .replace("{today}", date.today().isoformat())
@@ -77,14 +80,14 @@ def make_plan(question, history_text=""):
         {"role": "system", "content": prompt},
         {"role": "user", "content": question},
     ]
-    # 不传 tools：规划阶段只能想，不能查
+    # No tools passed: the planning phase can only think, not fetch / 不传 tools：规划阶段只能想，不能查
     data = call_model(messages, response_format={"type": "json_object"})
     text = data["choices"][0]["message"]["content"]
 
     try:
         return validate_plan(parse_json(text))
     except (json.JSONDecodeError, ValueError) as e:
-        # 规划失败不致命：跳过规划，agent 照样能工作
+        # A planning failure is not fatal: skip planning and the agent still works / 规划失败不致命：跳过规划，agent 照样能工作
         print(f"  ⚠ 计划解析失败，跳过规划直接执行: {e}")
         return None
 

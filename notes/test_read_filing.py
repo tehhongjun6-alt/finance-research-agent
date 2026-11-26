@@ -1,6 +1,6 @@
-"""单独测试 read_filing（不经过 agent、不用模型）。
+"""Test read_filing on its own (no agent, no model). / 单独测试 read_filing（不经过 agent、不用模型）。
 
-用法（在项目根目录）：python notes\test_read_filing.py
+Usage (from the project root): python notes\test_read_filing.py / 用法（在项目根目录）：python notes\test_read_filing.py
 """
 import sys
 from pathlib import Path
@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from tools.sec_reader import read_filing  # noqa: E402
 
-# 英伟达 2026-11-12 的 8-K（5.02 高管或董事变动）
+# NVIDIA 8-K of 2026-11-12 (5.02 officer or director change) / 英伟达 2026-11-12 的 8-K（5.02 高管或董事变动）
 URL_502 = "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000082/nvda-20261111.htm"
-# 英伟达 2026-11-17 的 8-K（2.02 公布业绩，内容在附件，主文件应该很短）
+# NVIDIA 8-K of 2026-11-17 (2.02 results; content is in the exhibit, main document should be short) / 英伟达 2026-11-17 的 8-K（2.02 公布业绩，内容在附件，主文件应该很短）
 URL_202 = "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000088/nvda-20261117.htm"
 
 

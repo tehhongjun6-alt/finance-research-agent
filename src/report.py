@@ -1,11 +1,11 @@
-"""对话总结报告：把一次对话（logs/ 里的一个文件）整理成 Markdown 报告。
+"""Conversation summary report: turn one conversation (one file in logs/) into a Markdown report. / 对话总结报告：把一次对话（logs/ 里的一个文件）整理成 Markdown 报告。
 
-分工（和 4b 同一个原则：数字不让模型重新抄）：
-- 程序直接整理：问过的问题、数据表、来源连结、数据限制
-- 模型只写：重点归纳（几条要点）
+Division of work (same principle as 4b: the model never re-copies numbers): / 分工（和 4b 同一个原则：数字不让模型重新抄）：
+- Code assembles directly: questions asked, data table, source links, limitations / - 程序直接整理：问过的问题、数据表、来源连结、数据限制
+- The model only writes: the key takeaways (a few points) / - 模型只写：重点归纳（几条要点）
 
-用法：
-    path = make_report("logs/2026-11-26_161153.jsonl")   # → reports/2026-11-26_161153_总结.md
+Usage: / 用法：
+    path = make_report("logs/2026-11-26_161153.jsonl")   # -> reports/2026-11-26_161153_总结.md
 """
 import json
 import re
@@ -29,26 +29,27 @@ POINTS_PROMPT = """你是金融研究助手。下面是用户和助手的一段�
 """
 
 
-# ========== 1. 读记录 ==========
-# 打招呼、道谢这类话不算"一题"，报告、简报、PPT 都跳过
+# ========== 1. Read the log / 读记录 ==========
+# Greetings and thanks don't count as a question; the report, slides and PPT all skip them / 打招呼、道谢这类话不算"一题"，报告、简报、PPT 都跳过
 SMALL_TALK = {
     "你好", "您好", "嗨", "哈喽", "早安", "午安", "晚安", "早上好", "下午好", "晚上好",
     "谢谢", "多谢", "感谢", "谢啦", "谢谢你", "好的", "好", "ok", "okay", "收到", "明白", "了解",
     "再见", "拜拜", "hi", "hello", "hey", "thanks", "thank you", "bye",
 }
-CLARIFY_PREFIX = "需要更多信息"  # agent 反问用户时的开头（见 agent.py）
+CLARIFY_PREFIX = "需要更多信息"  # Prefix the agent uses when asking the user back (see agent.py) / agent 反问用户时的开头（见 agent.py）
 
 
 def is_small_talk(question):
-    """去掉标点和空白后，整句只是打招呼或道谢。"""
+    """After removing punctuation and spaces, the whole message is just a greeting or thanks."""  # 去掉标点和空白后，整句只是打招呼或道谢。
     q = re.sub(r"[\s\W_]+", " ", question.lower()).strip()
     return q in SMALL_TALK
 
 
 def load_log(path):
-    """读 logs/ 里的 .jsonl，一行一轮。跳过：
-    - 出错的题（answer 是 None）
-    - 打招呼、道谢（"你好""谢谢"）
+    """Read a .jsonl in logs/, one line per turn. Skips: / 读 logs/ 里的 .jsonl，一行一轮。跳过：
+    - Failed questions (answer is None) / - 出错的题（answer 是 None）
+    - Greetings and thanks ("你好", "谢谢") / - 打招呼、道谢（"你好""谢谢"）
+    - Turns where the agent asked back ("需要更多信息：请问是哪家公司？"); the turn after the user's reply is the real question
     - agent 反问用户的题（"需要更多信息：请问是哪家公司？"），用户回答后的那一题才是正题
     """
     records = []
@@ -65,15 +66,15 @@ def load_log(path):
     return records
 
 
-# ========== 2. 程序整理的部分 ==========
+# ========== 2. Parts assembled by code / 程序整理的部分 ==========
 def collect(records):
-    """从完整答案里取出数据、连结、限制（去重），不经过模型。"""
+    """Pull data, links and limitations out of the full answers (deduplicated), without the model."""  # 从完整答案里取出数据、连结、限制（去重），不经过模型。
     data, links, limitations = [], [], []
     seen_data, seen_links, seen_lim = set(), set(), set()
 
     for r in records:
         a = r["answer"]
-        if not isinstance(a, dict):  # 反问、格式不合格的原文：没有结构化数据
+        if not isinstance(a, dict):  # Clarifications and raw malformed answers have no structured data / 反问、格式不合格的原文：没有结构化数据
             continue
         for row in a.get("data", []):
             key = (row.get("item"), row.get("value"), row.get("date"))
@@ -91,9 +92,10 @@ def collect(records):
     return data, links, limitations
 
 
-# ========== 3. 模型写的部分 ==========
+# ========== 3. Parts written by the model / 模型写的部分 ==========
 def conversation_text(records):
-    """交给模型的对话内容：问题 + 结论 + 数据（不含 explanation，免得把没核实的说法写进重点）。"""
+    # 交给模型的对话内容：问题 + 结论 + 数据（不含 explanation，免得把没核实的说法写进重点）。
+    """Conversation content for the model: question + conclusion + data (no explanation, so unverified claims don't become takeaways)."""
     parts = []
     for i, r in enumerate(records, 1):
         a = r["answer"]
@@ -109,7 +111,7 @@ def conversation_text(records):
 
 
 def fallback_points(records):
-    """模型失败时的备案：直接用每题的结论当重点。"""
+    """Fallback when the model fails: use each question's conclusion as a takeaway."""  # 模型失败时的备案：直接用每题的结论当重点。
     points = []
     for r in records:
         a = r["answer"]
@@ -119,7 +121,8 @@ def fallback_points(records):
 
 
 def make_points(records):
-    """让模型写重点；格式不对或调用失败，就用备案。返回 (结果, 是否由模型产生)。"""
+    # 让模型写重点；格式不对或调用失败，就用备案。返回 (结果, 是否由模型产生)。
+    """Have the model write takeaways; on bad format or a failed call, use the fallback. Returns (result, whether the model produced it)."""
     try:
         reply = call_model(
             [{"role": "user", "content": POINTS_PROMPT + conversation_text(records)}],
@@ -131,14 +134,14 @@ def make_points(records):
                 and all(isinstance(p, str) for p in obj["points"])):
             return obj, True
         print("  ⚠ 重点格式不对，改用每题的结论")
-    except Exception as e:  # 中转站坏掉、JSON 坏掉都一样处理
+    except Exception as e:  # A broken relay and broken JSON are handled the same way / 中转站坏掉、JSON 坏掉都一样处理
         print(f"  ⚠ 生成重点失败，改用每题的结论: {e}")
     return fallback_points(records), False
 
 
-# ========== 4. 组成 Markdown ==========
+# ========== 4. Build the Markdown / 组成 Markdown ==========
 def cell(text):
-    """表格格子里不能有 | 和换行。"""
+    """Table cells must not contain | or newlines."""  # 表格格子里不能有 | 和换行。
     return str(text).replace("|", "/").replace("\n", " ")
 
 
@@ -175,9 +178,10 @@ def render_report(records, points, by_model, log_name=""):
     return "\n".join(lines) + "\n"
 
 
-# ========== 5. 入口 ==========
+# ========== 5. Entry point / 入口 ==========
 def make_report(log_path, report_dir=REPORT_DIR):
-    """读一份对话记录 → 写一份报告，返回报告路径；没有可总结的内容就返回 None。"""
+    # 读一份对话记录 → 写一份报告，返回报告路径；没有可总结的内容就返回 None。
+    """Read one conversation log -> write one report and return its path; returns None if there is nothing to summarise."""
     log_path = Path(log_path)
     records = load_log(log_path)
     if not records:
@@ -194,7 +198,7 @@ def make_report(log_path, report_dir=REPORT_DIR):
 
 
 if __name__ == "__main__":
-    # 也可以单独用：python src/report.py logs/2026-11-26_161153.jsonl
+    # Can also be used standalone: python src/report.py logs/2026-11-26_161153.jsonl / 也可以单独用：python src/report.py logs/2026-11-26_161153.jsonl
     import sys
     sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) != 2:

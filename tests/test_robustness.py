@@ -1,7 +1,7 @@
-"""出错时的行为：SEC 限速、中转站暂时出错、中转站回传格式不标准。
+"""Behaviour on errors: SEC rate limits, transient relay errors, non-standard relay replies. / 出错时的行为：SEC 限速、中转站暂时出错、中转站回传格式不标准。
 
-全部用假的回应，不上网、不花钱。
-用法（在项目根目录）：python tests\\test_robustness.py
+All fake responses, no network, no cost. / 全部用假的回应，不上网、不花钱。
+Usage (from the project root): python tests\\test_robustness.py / 用法（在项目根目录）：python tests\\test_robustness.py
 """
 import json
 import os
@@ -38,7 +38,7 @@ def expect_error(fn, *args, **kwargs):
     raise AssertionError("应该出错，结果没有")
 
 
-# ========== A. SEC 限速不能当成"没有数据" ==========
+# ========== A. An SEC rate limit must not be read as "no data" / SEC 限速不能当成"没有数据" ==========
 print("A. SEC 出错时")
 sec.SEC_USER_AGENT = "test test@example.com"
 sec_reader.SEC_USER_AGENT = "test test@example.com"
@@ -62,7 +62,7 @@ assert "限速" in msg, msg
 print("  ✓ 读文件遇到 403：说明是限速")
 
 
-# ========== B. 中转站暂时出错要重试 ==========
+# ========== B. Retry transient relay errors / 中转站暂时出错要重试 ==========
 print("\nB. 中转站暂时出错时")
 waits = []
 llm.time.sleep = waits.append
@@ -116,7 +116,7 @@ assert "没有 choices" in msg, msg
 print("  ✓ 回 200 但没有 choices：清楚说明，不是看不懂的 KeyError")
 
 
-# ========== C. 有工具调用就执行，不管 finish_reason ==========
+# ========== C. Run tool calls whenever present, regardless of finish_reason / 有工具调用就执行，不管 finish_reason ==========
 print("\nC. 中转站带了工具调用却回 finish_reason=stop")
 final = json.dumps({"answer": "OPR 是 2.75%", "data": [
     {"item": "OPR", "value": "2.75%", "date": "2025-07-09", "source": "BNM", "url": ""}],

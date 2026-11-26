@@ -1,29 +1,30 @@
-"""Eval 评分器：判断 agent 的一次回答有没有通过某一题的检查。
+"""Eval graders: decide whether one agent run passes the checks of one case. / Eval 评分器：判断 agent 的一次回答有没有通过某一题的检查。
 
+Judging only: no model calls, no network. Running the agent and collecting data is run_eval.py's job (step 3).
 只做判断，不调用模型、不上网。执行 agent、收集资料是 run_eval.py 的工作（第 3 次）。
 
-一次回答（run）的格式，由 run_eval.py 产生：
+Format of one run, produced by run_eval.py: / 一次回答（run）的格式，由 run_eval.py 产生：
 {
-    "answer": {...} 或 "文字",       # agent 的最终答案（4b 的 JSON）；反问或出错时是文字
-    "clarification": True / False,   # agent 有没有反问
+    "answer": {...} or "text",      # final answer (4b JSON); text for clarifications or errors / agent 的最终答案（4b 的 JSON）；反问或出错时是文字
+    "clarification": True / False,   # did the agent ask back / agent 有没有反问
     "tool_calls": [{"name": "get_fred_series", "args": {...}}, ...],
     "model_calls": [{"input_tokens": 1234, "output_tokens": 56}, ...],
     "seconds": 42.0,
-    "error": None 或 "错误信息",      # agent 中途停下（⛔）时
+    "error": None or "message",      # when the agent stopped midway (⛔) / agent 中途停下（⛔）时
 }
 
-用法：
+Usage: / 用法：
     result = grade_case(case, run)
-    result["passed"]   # 全部检查都通过才是 True
-    result["checks"]   # 每一项：{"type", "passed", "detail"}
+    result["passed"]   # True only if every check passes / 全部检查都通过才是 True
+    result["checks"]   # each item: {"type", "passed", "detail"} / 每一项：{"type", "passed", "detail"}
 """
 import re
 
-# ========== 1. 把答案变成一段文字 ==========
+# ========== 1. Turn the answer into one block of text / 把答案变成一段文字 ==========
 
 
 def answer_text(answer):
-    """答案的所有文字栏位接成一段，用来找数字和关键字。"""
+    """Join every text field of the answer into one string for number and keyword search."""  # 答案的所有文字栏位接成一段，用来找数字和关键字。
     if answer is None:
         return ""
     if isinstance(answer, str):
@@ -37,18 +38,19 @@ def answer_text(answer):
     return "\n".join(parts)
 
 
-# ========== 2. 从文字里找出数字（含单位） ==========
+# ========== 2. Find numbers (with units) in text / 从文字里找出数字（含单位） ==========
 
-# 日期里的数字（2024-03-01、2024年3月1日、2024/03/01）先拿掉，
-# 不然 "2024-03-01" 里的 03 会被当成 3，误判 "OPR 3.00%" 通过
+# Remove digits inside dates (2024-03-01, 2024年3月1日, 2024/03/01) first, / 日期里的数字（2024-03-01、2024年3月1日、2024/03/01）先拿掉，
+# otherwise the 03 in "2024-03-01" is read as 3 and "OPR 3.00%" wrongly passes / 不然 "2024-03-01" 里的 03 会被当成 3，误判 "OPR 3.00%" 通过
 DATE_RE = re.compile(r"\d{4}\s*[-/年]\s*\d{1,2}(?:\s*[-/月]\s*\d{1,2}\s*日?)?")
 
-# 数字：1,234.56 或 1234.56；前面可以有 $ 或负号。
+# Numbers: 1,234.56 or 1234.56, optionally preceded by $ or a minus sign. / 数字：1,234.56 或 1234.56；前面可以有 $ 或负号。
+# Must not directly follow a Latin letter or digit (2024 in "FY2024" does not count), but may follow Chinese ("营收3910.35亿").
 # 前面不能紧接英文字母或数字（"FY2024" 里的 2024 不算），但可以紧接中文（"营收3910.35亿"）。
-# 注意不能用 \w：Python 里中文字也算 \w
+# Note: cannot use \w, because Chinese characters count as \w in Python / 注意不能用 \w：Python 里中文字也算 \w
 NUMBER_RE = re.compile(r"(?<![A-Za-z0-9.])(-|−)?\$?\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
 
-# 数字后面的单位 → (种类, 倍数)
+# Unit after a number -> (kind, multiplier) / 数字后面的单位 → (种类, 倍数)
 UNIT_WORDS = [
     ("万亿", "money", 1e12), ("亿", "money", 1e8), ("万", "money", 1e4),
     ("trillion", "money", 1e12), ("billion", "money", 1e9), ("million", "money", 1e6),
@@ -63,8 +65,9 @@ CHINESE_COUNT_RE = re.compile(r"([一二两三四五六七八九十])\s*(份|个
 
 
 def find_numbers(text):
-    """找出文字里所有的数字，返回 [(数值, 单位种类或 None, 原文), ...]。
+    """Find every number in the text; returns [(value, unit kind or None, original text), ...]. / 找出文字里所有的数字，返回 [(数值, 单位种类或 None, 原文), ...]。
 
+    Values are already multiplied by the unit, e.g. "652.25 亿" -> 65225000000; "25 个基点" -> 0.25.
     数值已经乘上单位倍数，例如 "652.25 亿" → 65225000000；"25 个基点" → 0.25。
     """
     text = DATE_RE.sub(" ", text)
@@ -73,10 +76,11 @@ def find_numbers(text):
         value = float(m.group(2).replace(",", ""))
         if m.group(1):
             value = -value
-        after = text[m.end():m.end() + 12].lstrip()  # 要够长，才看得到 "trillion" 和后面那个字
+        after = text[m.end():m.end() + 12].lstrip()  # Long enough to see "trillion" and the character after it / 要够长，才看得到 "trillion" 和后面那个字
         kind, multiplier, unit_word = None, 1, ""
         for word, word_kind, word_mult in UNIT_WORDS:
             if after.startswith(word):
+                # An English unit must not be followed by a Latin letter, so "5 Bank" is not read as 5 billion
                 # 英文单位后面不能紧接英文字母，免得 "5 Bank" 被当成 50 亿、"3 million" 以外的字误中
                 if word.isalpha() and word.isascii() and after[len(word):len(word) + 1].isalpha():
                     continue
@@ -89,28 +93,29 @@ def find_numbers(text):
     return found
 
 
-# 每种检查单位，接受哪些数字
+# Which numbers each check unit accepts / 每种检查单位，接受哪些数字
 def candidates(numbers, unit):
     if unit == "%":
+        # Must have % or percentage points, otherwise dates and years match by mistake
         return [n for n in numbers if n[1] == "percent"]  # 一定要有 % 或百分点，不然日期、年份会误中
     if unit == "count":
-        return [n for n in numbers if n[1] == "count"]    # 一定要有"份""次"之类
+        return [n for n in numbers if n[1] == "count"]    # Must have a count word such as 份 or 次 / 一定要有"份""次"之类
     if unit == "USD":
         return [n for n in numbers if n[1] in ("money", None)]
     if unit == "USD/oz":
-        return [n for n in numbers if n[1] is None]       # 金价：例如 "618.1 美元"
+        return [n for n in numbers if n[1] is None]       # Gold price, e.g. "618.1 美元" / 金价：例如 "618.1 美元"
     raise ValueError(f"不认识的单位 {unit}")
 
 
 def within(value, check):
     expected = check["expected"]
-    value = abs(value)  # 用绝对值比较："减少 0.25" 和 "-0.25" 都算
+    value = abs(value)  # Compare absolute values: "减少 0.25" and "-0.25" both count / 用绝对值比较："减少 0.25" 和 "-0.25" 都算
     if "abs_tol" in check:
         return abs(value - abs(expected)) <= check["abs_tol"] + 1e-9
     return abs(value - abs(expected)) <= abs(expected) * check["rel_tol"] + 1e-9
 
 
-# ========== 3. 每一种检查 ==========
+# ========== 3. Each check type / 每一种检查 ==========
 
 
 def check_number(check, run, text):
@@ -197,11 +202,11 @@ CHECKERS = {
 }
 
 
-# ========== 4. 一整题 ==========
+# ========== 4. One whole case / 一整题 ==========
 
 
 def grade_case(case, run):
-    """一题的所有检查都跑一遍。全部通过，这一题才算通过。"""
+    """Run every check of one case. The case passes only if all checks pass."""  # 一题的所有检查都跑一遍。全部通过，这一题才算通过。
     text = answer_text(run.get("answer"))
     results = []
     for check in case["checks"]:

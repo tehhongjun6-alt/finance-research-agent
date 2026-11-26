@@ -1,9 +1,9 @@
-"""检查 eval 题目本身有没有问题。
+"""Check the eval cases themselves for problems. / 检查 eval 题目本身有没有问题。
 
-python evals\\check_cases.py          只检查格式（不上网）
-python evals\\check_cases.py --live   再用真的工具把每个标准答案重查一次
+python evals\\check_cases.py          format check only, offline / 只检查格式（不上网）
+python evals\\check_cases.py --live   re-verify every expected answer with the real tools / 再用真的工具把每个标准答案重查一次
 
-格式说明见 evals/README.md。
+Format is documented in evals/README.md. / 格式说明见 evals/README.md。
 """
 import json
 import os
@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-os.environ["LANGFUSE_TRACING_ENABLED"] = "false"  # 检查题目不需要 tracing
+os.environ["LANGFUSE_TRACING_ENABLED"] = "false"  # Checking cases does not need tracing / 检查题目不需要 tracing
 sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ CATEGORIES = {"基本查数", "回归题", "多步骤", "拒绝反问"}
 UNITS = {"%", "USD", "USD/oz", "count"}
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
-# 检查类型 → 必须有的栏位
+# Check type -> required fields / 检查类型 → 必须有的栏位
 CHECK_FIELDS = {
     "number": ["expected", "unit"],
     "text_any": ["any"],
@@ -38,11 +38,11 @@ CHECK_FIELDS = {
     "clarification": [],
     "data_has_no_item": ["contains"],
 }
-# 这些只看效率，不看答案；每题至少要有一项不是这些的检查
+# These only measure efficiency, not the answer; every case needs at least one check that is not one of these / 这些只看效率，不看答案；每题至少要有一项不是这些的检查
 EFFICIENCY_CHECKS = {"max_tool_calls", "max_call_input_tokens", "max_seconds"}
 
 
-# ========== 1. 格式检查 ==========
+# ========== 1. Format check / 格式检查 ==========
 
 def check_number(where, c):
     errors = []
@@ -63,7 +63,7 @@ def check_number(where, c):
         if src.get("tool") not in TOOL_FUNCTIONS:
             errors.append(f"{where} source.tool 不存在: {src.get('tool')!r}")
         elif errs := validate_args(src["tool"], src.get("args", {})):
-            errors.append(f"{where} source.args 不合格: {errs}")  # 用和 agent 一样的参数校验
+            errors.append(f"{where} source.args 不合格: {errs}")  # Use the same argument validation as the agent / 用和 agent 一样的参数校验
         if not isinstance(src.get("path"), list) or not src["path"]:
             errors.append(f"{where} source.path 必须是非空列表")
     return errors
@@ -124,10 +124,10 @@ def check_structure(data):
     return errors
 
 
-# ========== 2. 用真的工具重查标准答案 ==========
+# ========== 2. Re-verify expected answers with the real tools / 用真的工具重查标准答案 ==========
 
 def walk(value, path):
-    """照 path 从工具结果里取出一个值。写法见 README。"""
+    """Pull one value out of a tool result by path. Syntax is in the README."""  # 照 path 从工具结果里取出一个值。写法见 README。
     for step in path:
         if step == "#len":
             value = len(value)
@@ -164,7 +164,7 @@ def check_live(data):
             src = c["source"]
             key = (src["tool"], json.dumps(src.get("args", {}), sort_keys=True))
             try:
-                if key not in cache:  # 同样的查询只做一次，省 API 额度
+                if key not in cache:  # Run each identical query only once to save API quota / 同样的查询只做一次，省 API 额度
                     cache[key] = TOOL_FUNCTIONS[src["tool"]](**src.get("args", {}))
                 actual = walk(cache[key], src["path"])
             except Exception as e:

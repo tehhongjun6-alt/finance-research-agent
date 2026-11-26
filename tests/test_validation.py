@@ -1,16 +1,17 @@
-"""4a 测试：不调用模型、不上网，只测校验和停止规则。
+"""4a tests: no model calls, no network; only validation and stop rules. / 4a 测试：不调用模型、不上网，只测校验和停止规则。
 
-用法（在项目根目录）：python tests\test_validation.py
+Usage (from the project root): python tests\test_validation.py / 用法（在项目根目录）：python tests\test_validation.py
 """
 import json
 import os
 import sys
 
+# Offline test: turn Langfuse off so no traces are sent (.env does not override variables already set)
 # 离线测试：关掉 Langfuse，不送任何 trace（.env 不会覆盖已经设好的环境变量）
 os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding="utf-8")  # Windows 终端也能印 ✓ ⚠
+sys.stdout.reconfigure(encoding="utf-8")  # So the Windows terminal can print ✓ ⚠ / Windows 终端也能印 ✓ ⚠
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -21,7 +22,7 @@ from validation import validate_args  # noqa: E402
 # ========== 1. validate_args ==========
 
 CASES = [
-    # (说明, 工具, 参数, 是否应该通过)
+    # (description, tool, arguments, should pass) / (说明, 工具, 参数, 是否应该通过)
     ("正确参数", "get_fred_series", {"series_id": "DGS10", "limit": 5}, True),
     ("正确日期", "get_fred_series", {"series_id": "DGS10", "start_date": "2024-01-01"}, True),
     ("缺少必填", "get_fred_series", {"limit": 5}, False),
@@ -45,10 +46,10 @@ for label, tool, args, should_pass in CASES:
     print(f"  ✓ {label}" + ("" if passed else f" → {errors[0]}"))
 
 
-# ========== 2. 停止规则（用假模型） ==========
+# ========== 2. Stop rules (with a fake model) / 停止规则（用假模型） ==========
 
 def fake_model(responses):
-    """按顺序返回预先写好的回复；回复是 Exception 就抛出。"""
+    """Return pre-written replies in order; raise if the reply is an Exception."""  # 按顺序返回预先写好的回复；回复是 Exception 就抛出。
     it = iter(responses)
 
     def call(messages, tools=None, response_format=None):
@@ -78,16 +79,17 @@ GOOD_ANSWER = json.dumps({
     "limitations": [],
 }, ensure_ascii=False)
 
-agent.make_plan = lambda q, h="": None  # 跳过规划，只测执行阶段
+agent.make_plan = lambda q, h="": None  # Skip planning; test only the execution phase / 跳过规划，只测执行阶段
 
 print("\n=== 2. 停止规则 ===")
 
-# 2a. 模型一直传错参数 → 第 3 次停止，不会无限循环
+# 2a. Model keeps sending bad arguments -> stops on the 3rd, no infinite loop / 2a. 模型一直传错参数 → 第 3 次停止，不会无限循环
 agent.call_model = fake_model([tool_call_reply("get_opr_history", {"year": "2025"})] * 20)
 result, _ = agent.run_agent("测试")
 assert "连续失败 3 次" in result, result
 print("  ✓ 同一工具连续失败 3 次就停止")
 
+# 2b. Model sends bad arguments once, fixes them after seeing the error -> runs normally (uses a fake function instead of the networked get_opr)
 # 2b. 模型第一次传错、看到错误后改正 → 正常执行（这里用会上网的 get_opr 以外的工具，改用假函数）
 agent.TOOL_FUNCTIONS["get_opr_history"] = lambda year: [{"year": year, "new_opr_level": 2.75}]
 agent.call_model = fake_model([
@@ -101,25 +103,25 @@ print("  ✓ 模型看到错误后改正，可以继续完成")
 
 print("\n=== 3. 最终答案格式（4b） ===")
 
-# 3a. 第一次交普通文字 → 退回 → 第二次交合格 JSON → 显示整理好的文字
+# 3a. Plain text first -> sent back -> valid JSON second -> rendered text shown / 3a. 第一次交普通文字 → 退回 → 第二次交合格 JSON → 显示整理好的文字
 agent.call_model = fake_model([final_reply("OPR 是 2.75%"), final_reply(GOOD_ANSWER)])
 result, _ = agent.run_agent("测试")
 assert "📊 数据（来自工具）" in result and "💬 模型补充说明" in result, result
 print("  ✓ 格式不合格会退回，改好后正常显示")
 
-# 3b. 一直不合格 → 退回 2 次后放弃，显示原文
+# 3b. Never valid -> gives up after 2 send-backs, shows the raw text / 3b. 一直不合格 → 退回 2 次后放弃，显示原文
 agent.call_model = fake_model([final_reply("OPR 是 2.75%")] * 3)
 result, _ = agent.run_agent("测试")
 assert result.startswith("⚠ 答案格式不合格"), result
 print("  ✓ 一直不合格就停止，显示原文")
 
-# 2c. 中转站坏掉 → 直接停止返回，不重试
+# 2c. Relay broken -> stop and return directly, no retry / 2c. 中转站坏掉 → 直接停止返回，不重试
 agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])
 result, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
 print("  ✓ 模型调用失败就停止")
 
-# 2d. 规划阶段也坏掉 → 跳过规划，进入执行后停止
+# 2d. Planning phase broken too -> skip planning, stop during execution / 2d. 规划阶段也坏掉 → 跳过规划，进入执行后停止
 def broken_plan(q, h=""):
     raise RuntimeError("timeout")
 agent.make_plan = broken_plan
@@ -134,13 +136,13 @@ from memory import ShortMemory  # noqa: E402
 memory = ShortMemory()
 memory.add("苹果 2024 营收多少？", json.loads(GOOD_ANSWER))
 
-# 记录 planner 和模型各自收到了什么
+# Record what the planner and the model each received / 记录 planner 和模型各自收到了什么
 seen = {}
 def spy_plan(q, history_text=""):
     seen["history"] = history_text
     return None
 def spy_model(messages, tools=None, response_format=None):
-    seen["messages"] = list(messages)  # 存副本：agent 之后还会往同一个清单加东西
+    seen["messages"] = list(messages)  # Store a copy: the agent keeps appending to the same list later / 存副本：agent 之后还会往同一个清单加东西
     return final_reply(GOOD_ANSWER)
 
 agent.make_plan = spy_plan
@@ -159,7 +161,7 @@ print("  ✓ 模型收到的顺序：system → 上一轮问答 → 新问题")
 assert isinstance(answer, dict) and text.startswith("答案：")
 print("  ✓ 返回 (显示文字, 存记忆用的 JSON)")
 
-# 出错时第二个是 None，main.py 就不会把错误记进去
+# The second value is None on error, so main.py won't store the error / 出错时第二个是 None，main.py 就不会把错误记进去
 agent.call_model = fake_model([RuntimeError("502")])
 _, answer = agent.run_agent("测试", memory)
 assert answer is None
@@ -200,7 +202,7 @@ with tempfile.TemporaryDirectory() as d:
     assert rec["answer"] == full and rec["display"] == "显示文字"
     print("  ✓ logs 存完整答案（含 explanation、url），出错的一题也记")
     log.new_file()
-    time.sleep(1.1)  # 文件名精确到秒
+    time.sleep(1.1)  # File name precise to the second / 文件名精确到秒
     p2 = log.add("新话题", "好", "好")
     assert p2 != p1
     print("  ✓ new 之后写进新的文件")
@@ -213,12 +215,12 @@ with tempfile.TemporaryDirectory() as d:
     log.add("英伟达怎么了？", full, "显示")
     log.add("出错的一题", None, "⛔")
     log.add("那利润呢？", "请问是哪一家公司？", "请问是哪一家公司？")
-    second = dict(full, data=[full["data"][0],  # 重复的数据，报告里只出现一次
+    second = dict(full, data=[full["data"][0],  # Duplicate data appears only once in the report / 重复的数据，报告里只出现一次
                               {"item": "NVDA 收盘", "value": "165.05", "date": "2026-11-23",
                                "source": "Twelve Data", "url": ""}])
     log.add("那 23 号呢？", second, "显示")
 
-    # 6a. 模型正常给重点
+    # 6a. Model gives takeaways normally / 6a. 模型正常给重点
     report.call_model = lambda *a, **k: final_reply(json.dumps(
         {"title": "英伟达 11 月", "points": ["11/20 收 125.53"]}, ensure_ascii=False))
     out = report.make_report(log.path, Path(d) / "reports")
@@ -234,7 +236,7 @@ with tempfile.TemporaryDirectory() as d:
     assert "只跟当题有关的限制" in md and "没核实的推论" not in md
     print("  ✓ 连结、限制都在；explanation 不进报告")
 
-    # 6b. 模型坏掉 → 用每题的结论当重点，报告照样生成
+    # 6b. Model broken -> use each question's conclusion as takeaways; the report is still generated / 6b. 模型坏掉 → 用每题的结论当重点，报告照样生成
     def broken(*a, **k):
         raise RuntimeError("502")
     report.call_model = broken
@@ -242,13 +244,13 @@ with tempfile.TemporaryDirectory() as d:
     assert "## 重点（各题结论）" in md and "- 英伟达本月下跌" in md
     print("  ✓ 模型失败时改用各题结论，报告照样生成")
 
-    # 6c. 只有出错的题 → 不生成
+    # 6c. Only failed questions -> nothing generated / 6c. 只有出错的题 → 不生成
     empty = ConversationLog(Path(d) / "logs2")
     empty.add("出错", None, "⛔")
     assert report.make_report(empty.path, Path(d) / "reports") is None
     print("  ✓ 没有成功的问答就不生成报告")
 
-    # 6d. 打招呼、道谢、agent 反问 → 不算一题
+    # 6d. Greetings, thanks and agent clarifications -> don't count as questions / 6d. 打招呼、道谢、agent 反问 → 不算一题
     chat = ConversationLog(Path(d) / "logs3")
     chat.add("你好！", {"answer": "你好，我是金融研究助手", "data": [], "explanation": [], "limitations": []}, "显示")
     chat.add("那利润呢？", "需要更多信息：请问是哪一家公司？", "显示")
@@ -270,11 +272,11 @@ import slides  # noqa: E402
 data7 = [{"item": "NVDA 收盘", "value": "125.53 美元", "date": "2026-11-20", "source": "Twelve Data", "url": ""}]
 plan = slides.check_plan({
     "title": "英伟达", "points": ["重点"],
-    "highlights": [{"label": "最低收盘", "value": "125.53"},       # 数据里有 → 留
-                   {"label": "编的数字", "value": "999.99"}],     # 数据里没有 → 拿掉
+    "highlights": [{"label": "最低收盘", "value": "125.53"},       # in the data -> keep / 数据里有 → 留
+                   {"label": "编的数字", "value": "999.99"}],     # not in the data -> drop / 数据里没有 → 拿掉
     "chart": {"ticker": "NVDA", "start_date": "2026-11-02", "end_date": "2026-11-25"},
-    "events": [{"date": "2026-11-20", "label": "大跌"},           # 出现过 → 留
-               {"date": "2026-01-01", "label": "编的事件"}],      # 没出现过 → 拿掉
+    "events": [{"date": "2026-11-20", "label": "大跌"},           # appeared -> keep / 出现过 → 留
+               {"date": "2026-01-01", "label": "编的事件"}],      # never appeared -> drop / 没出现过 → 拿掉
 }, data7)
 assert [h["value"] for h in plan["highlights"]] == ["125.53"], plan
 print("  ✓ 数字卡：数据里找不到的数字会被拿掉")
@@ -303,7 +305,7 @@ with tempfile.TemporaryDirectory() as d:
         "highlights": [{"label": "最低收盘", "value": "125.53"}],
         "chart": {"ticker": "NVDA", "start_date": "2026-11-18", "end_date": "2026-11-23"},
         "events": []}, ensure_ascii=False))
-    slides.get_stock_price = lambda *a, **k: fake_prices  # 不上网
+    slides.get_stock_price = lambda *a, **k: fake_prices  # No network / 不上网
     out = slides.make_slides(log.path, Path(d) / "reports")
     page = out.read_text(encoding="utf-8")
     assert out.name.endswith("_简报.html")
@@ -362,7 +364,7 @@ from pptx import Presentation  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
     log = ConversationLog(Path(d) / "logs")
     log.add("英伟达怎么了？", dict(full, data=data7), "显示")
-    # 不调用模型、不上网：骨架和股价都用假的
+    # No model, no network: skeleton and prices are both fake / 不调用模型、不上网：骨架和股价都用假的
     ppt.make_plan = lambda records, data: ({
         "title": "英伟达", "points": ["11/20 收 125.53"],
         "highlights": [{"label": "最低收盘", "value": "125.53"}],
@@ -372,7 +374,7 @@ with tempfile.TemporaryDirectory() as d:
     out = ppt.make_ppt(log.path, Path(d) / "reports")
     assert out.name.endswith("_简报.pptx")
     deck = Presentation(out)
-    # 封面、数字卡、重点、时间轴、股价图、第 1 题、数据、备注
+    # cover, number cards, highlights, timeline, price chart, question 1, data, notes / 封面、数字卡、重点、时间轴、股价图、第 1 题、数据、备注
     assert len(deck.slides) == 8, len(deck.slides)
     print("  ✓ 生成 .pptx，页数正确（8 页）")
 
@@ -396,13 +398,13 @@ with tempfile.TemporaryDirectory() as d:
     print("  ✓ 没有成功的问答就不生成")
 
 
-# ========== 11. 工具输出上限 ==========
+# ========== 11. Tool output caps / 工具输出上限 ==========
 print("\n=== 11. 工具输出上限 ===")
 from datetime import date as _date, timedelta as _td  # noqa: E402
 from tools import stocks, fred  # noqa: E402
 from tools.downsample import downsample  # noqa: E402
 
-# 造十年的每日数据（只算平日），不上网
+# Build ten years of daily data (weekdays only), offline / 造十年的每日数据（只算平日），不上网
 _days = []
 _d = _date(2015, 11, 2)
 while _d <= _date(2026, 11, 26):
@@ -411,21 +413,21 @@ while _d <= _date(2026, 11, 26):
     _d += _td(days=1)
 assert len(_days) > 2800
 
-# 11a. downsample 本身
+# 11a. downsample itself / 11a. downsample 本身
 rows = [{"date": d, "v": i} for i, d in enumerate(_days)]
 small, freq = downsample(rows[:100])
 assert freq is None and len(small) == 100
 print("  ✓ 150 笔以内不降频")
 monthly, freq = downsample(rows)
 assert freq == "每月" and len(monthly) <= 150
-assert monthly[-1] == rows[-1]  # 每期取最后一笔，最后一个点就是最新值
+assert monthly[-1] == rows[-1]  # Each period keeps its last row, so the last point is the latest value / 每期取最后一笔，最后一个点就是最新值
 print(f"  ✓ 十年每日 {len(rows)} 笔 → {freq} {len(monthly)} 笔，最新值保留")
 weekly, freq = downsample(rows[:400])
 assert freq == "每周" and len(weekly) <= 150
 print("  ✓ 一年多的数据选最细的可用频率（每周）")
 
-# 11b. get_stock_price：十年每日 → 每月，summary 仍用每日数据
-_spike = _days[1000]  # 在某一天放一个最高价，降频后看有没有漏掉
+# 11b. get_stock_price: ten years daily -> monthly, summary still from daily data / 11b. get_stock_price：十年每日 → 每月，summary 仍用每日数据
+_spike = _days[1000]  # Put a peak on one day and check downsampling doesn't lose it / 在某一天放一个最高价，降频后看有没有漏掉
 
 
 def _fake_td(params):
@@ -440,20 +442,20 @@ assert r["prices_frequency"] == "每月" and len(r["prices"]) <= 150
 assert r["summary"]["trading_days"] == len(_days)
 assert r["summary"]["period_high"] == 999 and r["summary"]["period_high_date"] == _spike
 spike_month = [p for p in r["prices"] if p["date"][:7] == _spike[:7]][0]
-assert spike_month["high"] == 999  # 合并成月线时，最高价取整月极值
+assert spike_month["high"] == 999  # When merging into monthly candles, the high is the month's extreme / 合并成月线时，最高价取整月极值
 assert "降频" in r["notes"][0]
 size = len(json.dumps(r, ensure_ascii=False))
 assert size < 20000, size
 print(f"  ✓ 股价十年 → 月线 {len(r['prices'])} 根，{size:,} 字；summary 和月线都没漏掉最高价")
 
 
-# 11c. get_fred_series：十年每日 → 每月，附 summary
+# 11c. get_fred_series: ten years daily -> monthly, with summary / 11c. get_fred_series：十年每日 → 每月，附 summary
 def _fake_fred(path, params):
     if path == "/series":
         return {"seriess": [{"id": "DGS10", "title": "10Y", "frequency": "Daily",
                              "seasonal_adjustment": "NSA", "units": "Percent"}]}
     obs = [{"date": d, "value": ("9.99" if d == _spike else "4.0")} for d in _days]
-    obs[5]["value"] = "."  # 缺值要被丢掉
+    obs[5]["value"] = "."  # Missing values must be dropped / 缺值要被丢掉
     return {"observations": obs}
 
 
@@ -469,8 +471,8 @@ r = fred.get_fred_series("DGS10")
 assert len(r["observations"]) == 12 and "summary" not in r
 print("  ✓ 没给日期时照旧回传最新 12 笔")
 
-# 11d. 最后一道保险：任何工具结果超过上限都会被截断
-huge = {"rows": ["x" * 100] * 1000}  # 约 10 万字
+# 11d. Last safeguard: any tool result over the cap is truncated / 11d. 最后一道保险：任何工具结果超过上限都会被截断
+huge = {"rows": ["x" * 100] * 1000}  # about 100k characters / 约 10 万字
 msg = agent.tool_message({"id": "t", "function": {"name": "fake"}}, huge)
 body = json.loads(msg["content"])
 assert body["truncated"] is True and body["original_chars"] > 100000
@@ -480,13 +482,14 @@ normal = agent.tool_message({"id": "t", "function": {"name": "fake"}}, {"a": 1})
 assert json.loads(normal["content"]) == {"a": 1}
 print("  ✓ 正常大小的结果原样送出")
 
+# 11e. read_filing's largest page must not hit the global cap (hitting it would also cut next_offset)
 # 11e. read_filing 最大页不能撞到全局上限（撞到会连 next_offset 一起被剪掉）
 from tools import sec_reader  # noqa: E402
 
 assert sec_reader.MAX_PAGE_CHARS < agent.MAX_TOOL_RESULT_CHARS
 schema_max = sec_reader.TOOLS[0]["function"]["parameters"]["properties"]["max_chars"]["maximum"]
 assert schema_max == sec_reader.MAX_PAGE_CHARS
-# 造一份"换行特别多"的文件：一格一行的表格，转义后字数膨胀最明显
+# Build a document with lots of newlines: a one-cell-per-line table, where escaping inflates the size most / 造一份"换行特别多"的文件：一格一行的表格，转义后字数膨胀最明显
 _rows = "".join(f'<tr><td>"Item {i}"</td><td>{i * 1.5}</td></tr>' for i in range(20000))
 sec_reader.fetch_text = lambda url: f"<html><body><table>{_rows}</table></body></html>"
 _url = "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm"
@@ -504,7 +507,7 @@ except ValueError:
 print("  ✓ 直接调用时要求超过一页上限会报错")
 
 
-# ========== 12. key 不外泄 ==========
+# ========== 12. Keys don't leak / key 不外泄 ==========
 print("\n=== 12. key 不外泄 ===")
 import contextlib  # noqa: E402
 import importlib  # noqa: E402
@@ -514,10 +517,11 @@ import redact  # noqa: E402
 import tools.fred  # noqa: E402
 import tools.stocks  # noqa: E402
 
-# 第 11 部分把 fred_get / td_get 换成了假的，这里重新载入真的版本
+# Part 11 replaced fred_get / td_get with fakes; reload the real versions here / 第 11 部分把 fred_get / td_get 换成了假的，这里重新载入真的版本
 real_fred = importlib.reload(tools.fred)
 real_stocks = importlib.reload(tools.stocks)
 
+# 12a. Layer 1: trigger a real network error (an .invalid domain never resolves, so no network is needed)
 # 12a. 第 1 层：真的触发网络错误（.invalid 网域一定连不上，不用上网也能测）
 FAKE_KEY = "TESTKEY_should_never_leak_123"
 real_fred.FRED_API_KEY = FAKE_KEY
@@ -527,7 +531,7 @@ try:
     raise AssertionError("应该连不上")
 except RuntimeError as e:
     assert FAKE_KEY not in str(e) and "连不上 FRED" in str(e), str(e)
-    assert e.__cause__ is None and e.__suppress_context__  # 原本带网址的错误不会被附带出去
+    assert e.__cause__ is None and e.__suppress_context__  # The original error with the URL is not chained along / 原本带网址的错误不会被附带出去
 print("  ✓ FRED 连不上时，错误信息不带 key")
 
 real_stocks.TWELVE_DATA_API_KEY = FAKE_KEY
@@ -539,6 +543,7 @@ except RuntimeError as e:
     assert FAKE_KEY not in str(e) and "连不上 Twelve Data" in str(e), str(e)
 print("  ✓ Twelve Data 连不上时，错误信息不带 key")
 
+# 12b. Layer 2: even if a tool puts the key in its error, it is redacted before reaching the model or the screen
 # 12b. 第 2 层：就算某个工具把 key 写进错误信息，交给模型和印出来之前也会被遮掉
 LEAK = "LEAKKEY_from_some_future_tool_999"
 redact.SECRETS.append(LEAK)
@@ -563,13 +568,13 @@ print("  ✓ 正常结果里如果出现 key 也会被遮掉")
 redact.SECRETS.remove(LEAK)
 
 
-# ========== 13. SEC 旧文件 ==========
+# ========== 13. Older SEC filings / SEC 旧文件 ==========
 print("\n=== 13. SEC 旧文件 ===")
 from tools import sec as sec_mod  # noqa: E402
 
 
 def _block(rows):
-    """rows: [(form, filing_date), ...] 由新到旧 → SEC 的「一栏一栏」格式"""
+    """rows: [(form, filing_date), ...] newest to oldest -> SEC's column-wise format"""  # rows: [(form, filing_date), ...] 由新到旧 → SEC 的「一栏一栏」格式
     return {
         "form": [r[0] for r in rows],
         "filingDate": [r[1] for r in rows],
@@ -580,12 +585,12 @@ def _block(rows):
     }
 
 
-# recent：2016-2025 每年一份 10-K，中间夹很多 Form 4；最旧到 2015-10-07
+# recent: one 10-K per year 2016-2025 with many Form 4s in between; oldest is 2015-10-07 / recent：2016-2025 每年一份 10-K，中间夹很多 Form 4；最旧到 2015-10-07
 _recent = []
 for y in range(2025, 2015, -1):
     _recent += [("4", f"{y}-12-01"), ("10-K", f"{y}-11-01"), ("4", f"{y}-06-01")]
-_recent += [("10-K", "2015-10-28"), ("4", "2015-10-07")]  # 真实的苹果 2015 年报也在 recent 里
-# 旧文件：2015 年以前，每年一份 10-K，到 1994
+_recent += [("10-K", "2015-10-28"), ("4", "2015-10-07")]  # Apple's real 2015 10-K is also in recent / 真实的苹果 2015 年报也在 recent 里
+# Older file: before 2015, one 10-K per year, back to 1994 / 旧文件：2015 年以前，每年一份 10-K，到 1994
 _older = [("10-K", f"{y}-11-01") for y in range(2014, 1993, -1)] + [("4", "1994-01-26")]
 
 _requested = []
@@ -606,7 +611,7 @@ def _fake_sec(url):
 
 sec_mod.sec_get = _fake_sec
 
-# 13a. 最近的文件：只读 recent，不碰旧文件
+# 13a. Recent filings: read only recent, never the older files / 13a. 最近的文件：只读 recent，不碰旧文件
 _requested.clear()
 r = sec_mod.get_company_filings("320193", form_types=["10-K"], limit=3)
 assert [f["filing_date"][:4] for f in r["filings"]] == ["2025", "2024", "2023"]
@@ -614,7 +619,7 @@ assert len(_requested) == 1, _requested
 assert r["coverage"]["more_available"] is True and "note" in r["coverage"]
 print("  ✓ 查最近的文件只发 1 次请求；还有更多时会明说")
 
-# 13b. 旧期间：自动去翻旧文件，2010-2015 应该有 6 份
+# 13b. Old period: older files are read automatically; 2010-2015 should have 6 / 13b. 旧期间：自动去翻旧文件，2010-2015 应该有 6 份
 _requested.clear()
 r = sec_mod.get_company_filings("320193", form_types=["10-K"], limit=20,
                                 start_date="2010-01-01", end_date="2015-12-31")
@@ -624,36 +629,36 @@ assert len(_requested) == 2
 assert r["coverage"]["more_available"] is False
 print(f"  ✓ 2010-2015 年 10-K：找到 {len(years)} 份（recent 1 份 + 旧文件 5 份），由新到旧")
 
-# 13c. 期间整个在 recent 范围内：不碰旧文件
+# 13c. Period entirely within recent: older files untouched / 13c. 期间整个在 recent 范围内：不碰旧文件
 _requested.clear()
 r = sec_mod.get_company_filings("320193", form_types=["10-K"], start_date="2020-01-01")
 assert len(r["filings"]) == 6 and len(_requested) == 1
 print("  ✓ 期间都在 recent 里时，不会多下载旧文件")
 
-# 13d. 比 EDGAR 还早：照实说明
+# 13d. Earlier than EDGAR: say so truthfully / 13d. 比 EDGAR 还早：照实说明
 r = sec_mod.get_company_filings("320193", form_types=["10-K"], start_date="1985-01-01", end_date="1993-12-31")
 assert r["filings"] == []
 assert r["coverage"]["edgar_history_starts"] == "1994-01-26" and "1994-01-26" in r["coverage"]["note"]
 print("  ✓ 查 EDGAR 以前的年份：没有文件，并说明资料从 1994 年开始")
 
 
-# ========== 14. 财务数字：合并换过名字的科目 ==========
+# ========== 14. Financials: merge renamed tags / 财务数字：合并换过名字的科目 ==========
 print("\n=== 14. 财务数字合并科目 ===")
 
 
 def _fy(y):
-    """苹果式财年：上一年 10 月初到当年 9 月底"""
+    """Apple-style fiscal year: early October of the previous year to late September"""  # 苹果式财年：上一年 10 月初到当年 9 月底
     return f"{y - 1}-10-01", f"{y}-09-28"
 
 
 _NEW, _OLD = "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"
 _fake_facts = {
-    # 新名称：FY2018-FY2026；旧名称：FY2008-FY2018（FY2018 两边都有、数字一样）
+    # New name: FY2018-FY2026; old name: FY2008-FY2018 (FY2018 in both, same figure) / 新名称：FY2018-FY2026；旧名称：FY2008-FY2018（FY2018 两边都有、数字一样）
     _NEW: [{"start": _fy(y)[0], "end": _fy(y)[1], "val": y * 1000, "form": "10-K", "filed": f"{y}-11-01"}
            for y in range(2018, 2027)],
     _OLD: [{"start": _fy(y)[0], "end": _fy(y)[1], "val": y * 1000, "form": "10-K", "filed": f"{y}-11-01"}
            for y in range(2008, 2019)],
-    # 资产：同一天的余额在年报和下一季的季报里都会出现（季报比较晚提交）
+    # Assets: the same date's balance appears in the 10-K and in the next 10-Q (filed later) / 资产：同一天的余额在年报和下一季的季报里都会出现（季报比较晚提交）
     "Assets": [f for y in range(2020, 2023) for f in (
         {"end": f"{y}-09-28", "val": y, "form": "10-K", "filed": f"{y}-11-01"},
         {"end": f"{y}-09-28", "val": y, "form": "10-Q", "filed": f"{y + 1}-02-01"},
@@ -665,7 +670,7 @@ r = sec_mod.get_company_financials("320193", "revenue", limit=20)
 ends = [v["period_end"][:4] for v in r["values"]]
 assert ends == [str(y) for y in range(2026, 2007, -1)], ends
 assert r["values"][0]["xbrl_tag"] == _NEW and r["values"][-1]["xbrl_tag"] == _OLD
-assert [v for v in r["values"] if v["period_end"].startswith("2018")][0]["xbrl_tag"] == _NEW  # 重复期间用新名称
+assert [v for v in r["values"] if v["period_end"].startswith("2018")][0]["xbrl_tag"] == _NEW  # Duplicate periods use the new name / 重复期间用新名称
 assert r["xbrl_tags"] == [_NEW, _OLD] and "tags_note" in r
 print(f"  ✓ 营收合并两个科目名称：{len(ends)} 年（FY2008-FY2026），重复的 FY2018 用新名称")
 
@@ -684,7 +689,7 @@ assert r["xbrl_tags"] == [_NEW] and "tags_note" not in r
 print("  ✓ 旧名称没有贡献任何一期时，不会误报换过名称")
 
 
-# ========== 15. 股价超过 5,000 笔分段拿 ==========
+# ========== 15. Stock prices over 5,000 rows fetched in chunks / 股价超过 5,000 笔分段拿 ==========
 print("\n=== 15. 股价分段拿 ===")
 import tools.stocks as stocks_mod  # noqa: E402
 
@@ -699,7 +704,8 @@ _td_calls = []
 
 
 def _fake_twelve(params):
-    """和真的 Twelve Data 一样：end_date 不包含当天；超过 5,000 笔只给最新的 5,000 笔"""
+    # 和真的 Twelve Data 一样：end_date 不包含当天；超过 5,000 笔只给最新的 5,000 笔
+    """Like the real Twelve Data: end_date is exclusive; over 5,000 rows returns only the newest 5,000"""
     _td_calls.append(params.get("end_date"))
     days = [d for d in _gold_days
             if d >= params.get("start_date", "0000") and d < params.get("end_date", "9999")]
@@ -714,7 +720,7 @@ def _fake_twelve(params):
 stocks_mod.td_get = _fake_twelve
 r = stocks_mod.get_stock_price("XAU/USD", start_date="2006-11-01", end_date="2026-11-26")
 assert r["summary"]["start_date"] == "2006-11-01", r["summary"]["start_date"]
-assert r["summary"]["trading_days"] == len(_gold_days)  # 一天都没少、也没重复
+assert r["summary"]["trading_days"] == len(_gold_days)  # No day missing, none duplicated / 一天都没少、也没重复
 assert len(_td_calls) == 2
 assert not any("最早只拿到" in n for n in r["notes"])
 print(f"  ✓ 20 年 {len(_gold_days):,} 个交易日：分 2 次拿齐，起点正确，没有重复")

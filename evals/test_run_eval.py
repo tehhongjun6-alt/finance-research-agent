@@ -1,6 +1,6 @@
-"""执行器的离线测试：用假的 agent，不调用模型、不上网、不花钱。
+"""Offline test for the runner: a fake agent, no model calls, no network, no cost. / 执行器的离线测试：用假的 agent，不调用模型、不上网、不花钱。
 
-用法（在项目根目录）：python evals\\test_run_eval.py
+Usage (from the project root): python evals\\test_run_eval.py / 用法（在项目根目录）：python evals\\test_run_eval.py
 """
 import contextlib
 import io
@@ -15,14 +15,14 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import run_eval  # noqa: E402
-import recorder  # noqa: E402  （run_eval 已经把 src 加进路径）
-from llm import call_model  # noqa: E402,F401  确认 llm 能载入（recorder 已接上）
+import recorder  # noqa: E402  run_eval already added src to the path / （run_eval 已经把 src 加进路径）
+from llm import call_model  # noqa: E402,F401  make sure llm imports (recorder is wired in) / 确认 llm 能载入（recorder 已接上）
 
 
 def fake_agent(question):
-    """模拟 agent：照问题给不同的结果，并像真的一样呼叫 recorder。"""
+    """Fake agent: different outcomes per question, calling recorder like the real one."""  # 模拟 agent：照问题给不同的结果，并像真的一样呼叫 recorder。
     print("这行是 agent 的过程输出，不该出现在终端")
-    if question == "利率是多少？":  # 要完全相同：联邦基金那题也含"利率是多少"
+    if question == "利率是多少？":  # Must match exactly: the fed funds question also contains "利率是多少" / 要完全相同：联邦基金那题也含"利率是多少"
         recorder.model_call({"prompt_tokens": 2000, "completion_tokens": 100})
         return "需要更多信息：哪个国家？", "需要更多信息：哪个国家？"
     if "FY2027" in question:

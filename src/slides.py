@@ -1,15 +1,15 @@
-"""网页简报：把一次对话（logs/ 里的一个文件）做成有动效的 HTML 投影片。
+"""Web slides: turn one conversation (one file in logs/) into animated HTML slides. / 网页简报：把一次对话（logs/ 里的一个文件）做成有动效的 HTML 投影片。
 
-用浏览器打开，按 → / 空白键翻页，← 返回。整个简报是一个独立的 .html 文件，
-不需要网络、不需要任何套件（CSS 动画 + 一小段 JavaScript）。
+Open in a browser; → / space for next, ← for back. The whole deck is one standalone .html file, / 用浏览器打开，按 → / 空白键翻页，← 返回。整个简报是一个独立的 .html 文件，
+needing no network and no packages (CSS animation + a little JavaScript). / 不需要网络、不需要任何套件（CSS 动画 + 一小段 JavaScript）。
 
-分工（同 4b、总结报告的原则：数字不让模型重新抄）：
-- 模型：标题、重点、挑出要放大的数字、要画哪只股票、要标的事件
-- 程序：检查模型挑的数字确实在数据里；重新调用股价工具拿每日价格画图；
-        数据表、来源、限制直接从记录里搬
+Division of work (same principle as 4b and the summary report: the model never re-copies numbers): / 分工（同 4b、总结报告的原则：数字不让模型重新抄）：
+- Model: title, highlights, which numbers to enlarge, which stock to chart, which events to mark / - 模型：标题、重点、挑出要放大的数字、要画哪只股票、要标的事件
+- Code: check the model's numbers really are in the data; call the price tool again for daily prices to chart; / - 程序：检查模型挑的数字确实在数据里；重新调用股价工具拿每日价格画图；
+        copy the data table, sources and limitations straight from the log / 数据表、来源、限制直接从记录里搬
 
-用法：
-    path = make_slides("logs/2026-11-26_161153.jsonl")   # → reports/2026-11-26_161153_简报.html
+Usage: / 用法：
+    path = make_slides("logs/2026-11-26_161153.jsonl")   # -> reports/2026-11-26_161153_简报.html
 """
 import html
 import re
@@ -22,7 +22,7 @@ from tools.stocks import get_stock_price
 from validation import validate_args
 
 ROWS_PER_PAGE = 8
-BIG_MOVE_PCT = 10  # 单日涨跌超过这个百分比，图上自动标出来
+BIG_MOVE_PCT = 10  # Single-day moves above this percentage are marked on the chart automatically / 单日涨跌超过这个百分比，图上自动标出来
 
 SLIDES_PROMPT = """你是金融研究助手，要把下面这段对话做成一份简报。只输出 JSON：
 {
@@ -44,9 +44,9 @@ SLIDES_PROMPT = """你是金融研究助手，要把下面这段对话做成一�
 """
 
 
-# ========== 1. 让模型给简报的骨架，程序再逐项检查 ==========
+# ========== 1. Have the model give the deck skeleton, then code checks it item by item / 让模型给简报的骨架，程序再逐项检查 ==========
 def check_plan(obj, data):
-    """检查模型给的骨架；不合格的部分直接拿掉，不让整份简报失败。"""
+    """Check the model's skeleton; drop any invalid part instead of failing the whole deck."""  # 检查模型给的骨架；不合格的部分直接拿掉，不让整份简报失败。
     if not (isinstance(obj, dict) and isinstance(obj.get("title"), str)
             and isinstance(obj.get("points"), list) and obj["points"]
             and all(isinstance(p, str) for p in obj["points"])):
@@ -55,20 +55,20 @@ def check_plan(obj, data):
     all_values = [str(d.get("value", "")) for d in data]
     all_dates = " ".join(str(d.get("date", "")) + " " + str(d.get("value", "")) for d in data)
 
-    # 数字卡：value 必须真的出现在某一笔数据里（防止模型自己编数字）
+    # Number cards: value must really appear in some data item (stops the model inventing numbers) / 数字卡：value 必须真的出现在某一笔数据里（防止模型自己编数字）
     highlights = []
     for h in obj.get("highlights") or []:
         if (isinstance(h, dict) and isinstance(h.get("label"), str) and isinstance(h.get("value"), str)
                 and h["value"].strip() and any(h["value"].strip() in v for v in all_values)):
             highlights.append({"label": h["label"], "value": h["value"].strip()})
 
-    # 图表：参数用 4a 的 validate_args 检查，和模型调用工具时同一套规则
+    # Chart: arguments checked with 4a's validate_args, the same rules as model tool calls / 图表：参数用 4a 的 validate_args 检查，和模型调用工具时同一套规则
     chart = obj.get("chart")
     if not (isinstance(chart, dict) and not validate_args("get_stock_price", chart)
             and chart.get("start_date") and chart.get("end_date")):
         chart = None
 
-    # 事件：日期必须在对话内容里出现过
+    # Events: the date must appear in the conversation / 事件：日期必须在对话内容里出现过
     events = []
     for e in obj.get("events") or []:
         if (isinstance(e, dict) and isinstance(e.get("label"), str)
@@ -81,7 +81,8 @@ def check_plan(obj, data):
 
 
 def make_plan(records, data):
-    """返回 (骨架, 是否由模型产生)。模型失败就用每题结论，没有数字卡和图表。"""
+    # 返回 (骨架, 是否由模型产生)。模型失败就用每题结论，没有数字卡和图表。
+    """Returns (skeleton, whether the model produced it). If the model fails, use each question's conclusion, with no number cards or chart."""
     try:
         reply = call_model(
             [{"role": "user", "content": SLIDES_PROMPT + conversation_text(records)}],
@@ -98,7 +99,8 @@ def make_plan(records, data):
 
 
 def fetch_prices(chart):
-    """程序自己调用股价工具（不经过模型），拿每日收盘价画图；失败就不画。"""
+    # 程序自己调用股价工具（不经过模型），拿每日收盘价画图；失败就不画。
+    """Code calls the price tool itself (not via the model) for daily closes to chart; skip the chart on failure."""
     if not chart:
         return None
     try:
@@ -109,7 +111,7 @@ def fetch_prices(chart):
         return None
 
 
-# ========== 2. 画图：Python 算好坐标，输出 SVG ==========
+# ========== 2. Charting: Python computes coordinates and outputs SVG / 画图：Python 算好坐标，输出 SVG ==========
 def chart_svg(result, events):
     prices = result["prices"]
     closes = [p["close"] for p in prices]
@@ -125,13 +127,13 @@ def chart_svg(result, events):
         return T + (H - T - B) * (hi - v) / (hi - lo)
 
     parts = []
-    for k in range(5):  # 横向格线 + 价格刻度
+    for k in range(5):  # Horizontal grid lines + price ticks / 横向格线 + 价格刻度
         v = lo + (hi - lo) * k / 4
         parts.append(f'<line class="grid" x1="{L}" x2="{W - R}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
                      f'<text class="axis" x="{L - 8}" y="{y(v) + 4:.1f}" text-anchor="end">{v:.0f}</text>')
 
     index = {p["date"]: i for i, p in enumerate(prices)}
-    for n, e in enumerate(events):  # 事件：虚线 + 文字
+    for n, e in enumerate(events):  # Events: dashed line + label / 事件：虚线 + 文字
         i = index.get(e["date"])
         if i is None:
             continue
@@ -145,7 +147,7 @@ def chart_svg(result, events):
     parts.append(f'<polyline class="line" pathLength="1" points="{points}"/>')
 
     n = 0
-    for i in range(1, len(prices)):  # 单日大涨大跌：自动标点
+    for i in range(1, len(prices)):  # Big single-day moves: marked automatically / 单日大涨大跌：自动标点
         pct = (closes[i] / closes[i - 1] - 1) * 100
         if abs(pct) >= BIG_MOVE_PCT:
             cls = "up" if pct > 0 else "down"
@@ -161,13 +163,13 @@ def chart_svg(result, events):
     return f'<svg viewBox="0 0 {W} {H}" class="chart">{"".join(parts)}</svg>'
 
 
-# ========== 3. 组成每一页 ==========
+# ========== 3. Build each slide / 组成每一页 ==========
 def esc(text):
     return html.escape(str(text))
 
 
 def count_up(value):
-    """把数值里的第一个数字包成会跳动的 <span>，其余文字照原样。"""
+    """Wrap the first number in the value in an animated <span>; leave the rest of the text as-is."""  # 把数值里的第一个数字包成会跳动的 <span>，其余文字照原样。
     m = re.search(r"[-+]?\d[\d,]*(?:\.\d+)?", value)
     if not m:
         return esc(value)
@@ -188,7 +190,7 @@ def tone(value):
     return ""
 
 
-THEMES = [  # 每页轮流换一组颜色：(背景, 主色, 强调色, 圆圈颜色们)
+THEMES = [  # Each slide cycles through a colour set: (background, main, accent, circle colours) / 每页轮流换一组颜色：(背景, 主色, 强调色, 圆圈颜色们)
     ("#FFE66D", "#2B2D42", "#FF6B6B", ["#FF6B6B", "#4ECDC4", "#FFFFFF"]),
     ("#C7F9CC", "#22577A", "#FF7F51", ["#57CC99", "#FFD166", "#FF7F51"]),
     ("#FFD6E0", "#5A189A", "#FF006E", ["#FF8FAB", "#9D4EDD", "#FFE66D"]),
@@ -196,7 +198,7 @@ THEMES = [  # 每页轮流换一组颜色：(背景, 主色, 强调色, 圆圈�
     ("#FFE5B4", "#6A040F", "#E85D04", ["#FFBA08", "#F48C06", "#90E0EF"]),
     ("#E0C3FC", "#3C096C", "#06D6A0", ["#C77DFF", "#06D6A0", "#FFD60A"]),
 ]
-CIRCLES = [  # 装饰圆圈的位置：(left%, top%, 大小vmin, 样式)
+CIRCLES = [  # Decorative circle positions: (left%, top%, size in vmin, style) / 装饰圆圈的位置：(left%, top%, 大小vmin, 样式)
     [(-6, -10, 34, "fill"), (82, 62, 40, "ring"), (88, 8, 10, "fill"), (8, 80, 6, "dots")],
     [(85, -12, 30, "ring"), (-8, 70, 36, "fill"), (70, 82, 8, "fill"), (4, 10, 7, "dots")],
     [(78, 70, 36, "fill"), (-10, -8, 26, "ring"), (40, 88, 9, "fill"), (90, 20, 6, "dots")],
@@ -204,7 +206,7 @@ CIRCLES = [  # 装饰圆圈的位置：(left%, top%, 大小vmin, 样式)
 
 
 def decor(n):
-    """第 n 页的背景装饰：几个彩色圆圈、空心圆环、点点。"""
+    """Background decoration for slide n: a few coloured circles, hollow rings and dots."""  # 第 n 页的背景装饰：几个彩色圆圈、空心圆环、点点。
     bg, ink, accent, colors = THEMES[n % len(THEMES)]
     shapes = []
     for k, (left, top, size, kind) in enumerate(CIRCLES[n % len(CIRCLES)]):
@@ -227,9 +229,9 @@ def title_block(tag, title, delay=0):
 def build_slides(records, plan, prices):
     data, links, limitations = collect(records)
     date = records[0].get("time", "")[:10]
-    pages = []  # 每一页：(额外的 class, 内容 HTML)
+    pages = []  # Each slide: (extra class, content HTML) / 每一页：(额外的 class, 内容 HTML)
 
-    # 封面
+    # Cover / 封面
     pages.append(("cover",
         '<div class="sticker rise" style="--d:.1s">金融研究 Agent</div>'
         f'<h1 class="rise" style="--d:.25s">{esc(plan["title"])}</h1>'
@@ -237,7 +239,7 @@ def build_slides(records, plan, prices):
         f'<div class="meta rise" style="--d:.65s"><span>{esc(date)}</span><span>共 {len(records)} 题</span>'
         '<span>SEC · FRED · Twelve Data</span></div>'))
 
-    # 大数字卡（数值已经检查过，一定在数据表里）
+    # Big number cards (values already checked, always in the data table) / 大数字卡（数值已经检查过，一定在数据表里）
     if plan["highlights"]:
         cards = "".join(
             f'<div class="big rise{tone(h["value"])}" style="--d:{0.25 + i * 0.18:.2f}s;--r:{(-3, 2, -1)[i % 3]}deg">'
@@ -245,13 +247,13 @@ def build_slides(records, plan, prices):
             for i, h in enumerate(plan["highlights"]))
         pages.append(("", title_block("一眼看懂", "关键数字") + f'<div class="bigs">{cards}</div>'))
 
-    # 重点：彩色编号卡片
+    # Highlights: coloured numbered cards / 重点：彩色编号卡片
     items = "".join(
         f'<div class="point rise" style="--d:{0.3 + i * 0.15:.2f}s"><b>{i}</b><span>{esc(p)}</span></div>'
         for i, p in enumerate(plan["points"], 1))
     pages.append(("", title_block("重点整理", "这次聊了什么") + f'<div class="points">{items}</div>'))
 
-    # 时间轴：模型挑的事件（日期已经检查过）
+    # Timeline: events the model picked (dates already checked) / 时间轴：模型挑的事件（日期已经检查过）
     if plan["events"]:
         evs = sorted(plan["events"], key=lambda e: e["date"])
         nodes = "".join(
@@ -260,7 +262,7 @@ def build_slides(records, plan, prices):
             for i, e in enumerate(evs))
         pages.append(("", title_block("时间轴", "发生了什么") + f'<div class="timeline"><div class="track"></div>{nodes}</div>'))
 
-    # 股价图
+    # Price chart / 股价图
     if prices:
         s = prices["summary"]
         pages.append(("",
@@ -269,7 +271,7 @@ def build_slides(records, plan, prices):
             f'<div class="foot rise" style="--d:2.2s">{s["start_date"]} {s["start_close"]} → {s["end_date"]} {s["end_close"]}'
             f'（{s["change_pct"]:+.2f}%）· Twelve Data · 圆点 = 单日涨跌超过 {BIG_MOVE_PCT}%</div>'))
 
-    # 每题一页：对话气泡
+    # One slide per question: chat bubbles / 每题一页：对话气泡
     for i, r in enumerate(records, 1):
         a = r["answer"]
         text = a.get("answer", "") if isinstance(a, dict) else str(a)
@@ -278,7 +280,7 @@ def build_slides(records, plan, prices):
             f'<div class="bubble me rise" style="--d:.2s">{esc(r["question"])}</div>'
             f'<div class="bubble bot rise" style="--d:.7s"><div class="who">Agent</div>{esc(text)}</div></div>'))
 
-    # 数据表：每一行是一张小卡片
+    # Data table: each row is a small card / 数据表：每一行是一张小卡片
     chunks = [data[k:k + ROWS_PER_PAGE] for k in range(0, len(data), ROWS_PER_PAGE)]
     for n, chunk in enumerate(chunks, 1):
         rows = "".join(
@@ -288,7 +290,7 @@ def build_slides(records, plan, prices):
             for j, d in enumerate(chunk))
         pages.append(("", title_block(f"数据 {n}/{len(chunks)}", "来自工具的原始数字") + f'<div class="rows">{rows}</div>'))
 
-    # 来源 + 限制：合成最后一页，小字
+    # Sources + limitations: combined on the last slide, small print / 来源 + 限制：合成最后一页，小字
     src = "".join(
         f'<li>{esc(item)}<br>'
         + (f'<a href="{esc(url)}" target="_blank">{esc(url)}</a>' if url.startswith(("https://", "http://")) else esc(url))
@@ -304,8 +306,8 @@ def build_slides(records, plan, prices):
     return [section(n, inner, extra) for n, (extra, inner) in enumerate(pages)]
 
 
-# ========== 4. HTML 外壳 ==========
-# 字体从 Google Fonts 载入（要网络）；没网络时自动退回电脑上的微软雅黑
+# ========== 4. HTML shell / HTML 外壳 ==========
+# Fonts load from Google Fonts (needs network); offline it falls back to the local Microsoft YaHei / 字体从 Google Fonts 载入（要网络）；没网络时自动退回电脑上的微软雅黑
 PAGE = """<!DOCTYPE html>
 <html lang="zh"><head><meta charset="utf-8"><title>__TITLE__</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -409,9 +411,10 @@ def render_html(records, plan, prices):
     return PAGE.replace("__TITLE__", esc(plan["title"])).replace("__SLIDES__", "\n".join(slides))
 
 
-# ========== 5. 入口 ==========
+# ========== 5. Entry point / 入口 ==========
 def make_slides(log_path, report_dir=REPORT_DIR):
-    """读一份对话记录 → 写一份 HTML 简报，返回路径；没有可用内容就返回 None。"""
+    # 读一份对话记录 → 写一份 HTML 简报，返回路径；没有可用内容就返回 None。
+    """Read one conversation log -> write one HTML deck and return its path; returns None if there is no usable content."""
     log_path = Path(log_path)
     records = load_log(log_path)
     if not records:
@@ -429,7 +432,7 @@ def make_slides(log_path, report_dir=REPORT_DIR):
 
 
 if __name__ == "__main__":
-    # 单独用：python src/slides.py logs/2026-11-26_161153.jsonl
+    # Standalone: python src/slides.py logs/2026-11-26_161153.jsonl / 单独用：python src/slides.py logs/2026-11-26_161153.jsonl
     import sys
     sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) != 2:

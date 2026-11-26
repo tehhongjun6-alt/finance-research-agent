@@ -1,19 +1,19 @@
-"""4b 结构化输出：规定最终答案的格式、检查格式、再整理成人看的文字。
+"""4b structured output: define the final answer format, check it, and render it as readable text. / 4b 结构化输出：规定最终答案的格式、检查格式、再整理成人看的文字。
 
-和 validation.py 是同一个套路：
-- validation.py 检查模型交给"工具"的参数
-- answer.py     检查模型交给"用户"的答案
+Same pattern as validation.py: / 和 validation.py 是同一个套路：
+- validation.py checks the arguments the model gives to "tools" / validation.py 检查模型交给"工具"的参数
+- answer.py     checks the answer the model gives to "the user" / answer.py 检查模型交给"用户"的答案
 
-三个函数：
-1. parse_answer(text)   把模型的回复（文字）转成 Python 字典
-2. check_answer(obj)    检查栏位齐不齐、类型对不对
-3. render_answer(obj)   整理成人看的文字（解释那一区标"未核实"）
+Three functions: / 三个函数：
+1. parse_answer(text)   turn the model's reply (text) into a Python dict / 把模型的回复（文字）转成 Python 字典
+2. check_answer(obj)    check fields are present and of the right type / 检查栏位齐不齐、类型对不对
+3. render_answer(obj)   render as readable text (the explanation section is marked unverified) / 整理成人看的文字（解释那一区标"未核实"）
 """
 import json
 import re
 
-# ========== 答案格式 ==========
-# 放进 system prompt 给模型看的说明（之后在 agent / system.md 里使用）
+# ========== Answer format / 答案格式 ==========
+# Instructions for the model, placed in the system prompt (used by agent / system.md) / 放进 system prompt 给模型看的说明（之后在 agent / system.md 里使用）
 ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下：
 {
   "answer": "一两句话直接回答问题",
@@ -33,7 +33,7 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
   - data 最多 8 项，只放 answer 用到的数字；走势题放起点、终点、最高、最低等关键点，不要逐年列出。
   - explanation、limitations 各最多 3 项，每项一句话；不重复 answer 已经说过的话，没有就给空列表。"""
 
-# 顶层栏位 → 应该是什么类型
+# Top-level field -> expected type / 顶层栏位 → 应该是什么类型
 TOP_FIELDS = {
     "answer": str,
     "data": list,
@@ -41,24 +41,24 @@ TOP_FIELDS = {
     "limitations": list,
 }
 
-MAX_VALUE_CHARS = 40  # data.value 只放数值和单位，太长代表模型把描述塞进来了
+MAX_VALUE_CHARS = 40  # data.value holds only a number and unit; too long means the model stuffed a description in / data.value 只放数值和单位，太长代表模型把描述塞进来了
 
-# explanation 里要检查的数字：有小数点的、或带 % 的（例如 125.53、-14%）；
-# 年份、日期、"3 份文件"这种整数不检查
+# Numbers checked in explanation: with a decimal point or % (e.g. 125.53, -14%); / explanation 里要检查的数字：有小数点的、或带 % 的（例如 125.53、-14%）；
+# integers like years, dates or "3 份文件" are not checked / 年份、日期、"3 份文件"这种整数不检查
 NUMBER_RE = re.compile(r"\d[\d,]*\.\d+%?|\d+%")
 
 LABEL_BEFORE_RE = re.compile(r"(附件|Item|Exhibit|EX-)\s*$", re.IGNORECASE)
 
-# data 里每一笔必须有的栏位（url 可以是空字符串）
+# Required fields of each data item (url may be an empty string) / data 里每一笔必须有的栏位（url 可以是空字符串）
 DATA_FIELDS = ["item", "value", "date", "source", "url"]
 
 
-# ========== 1. 解析 ==========
+# ========== 1. Parse / 解析 ==========
 def parse_answer(text):
-    """把模型的回复转成字典。返回 (字典, 错误列表)。"""
+    """Turn the model's reply into a dict. Returns (dict, list of errors)."""  # 把模型的回复转成字典。返回 (字典, 错误列表)。
     text = (text or "").strip()
 
-    # 有些模型会包一层 ```json ... ```，先拆掉
+    # Some models wrap it in ```json ... ```; strip that first / 有些模型会包一层 ```json ... ```，先拆掉
     if text.startswith("```"):
         text = text.strip("`")
         if text.startswith("json"):
@@ -76,12 +76,12 @@ def parse_answer(text):
     return obj, []
 
 
-# ========== 2. 检查 ==========
+# ========== 2. Check / 检查 ==========
 def check_answer(obj):
-    """检查答案格式，返回错误列表（空列表 = 合格）。"""
+    """Check the answer format; returns a list of errors (empty list = valid)."""  # 检查答案格式，返回错误列表（空列表 = 合格）。
     errors = []
 
-    # 顶层栏位：有没有、类型对不对
+    # Top-level fields: present and of the right type / 顶层栏位：有没有、类型对不对
     for field, expected in TOP_FIELDS.items():
         if field not in obj:
             errors.append(f"缺少栏位 {field}")
@@ -91,7 +91,7 @@ def check_answer(obj):
     if isinstance(obj.get("answer"), str) and not obj["answer"].strip():
         errors.append("answer 不能是空的")
 
-    # data 里的每一笔
+    # Each item in data / data 里的每一笔
     if isinstance(obj.get("data"), list):
         for i, row in enumerate(obj["data"]):
             if not isinstance(row, dict):
@@ -102,18 +102,19 @@ def check_answer(obj):
                     errors.append(f"data[{i}] 缺少 {field}")
                 elif not isinstance(row[field], str):
                     errors.append(f"data[{i}].{field} 应该是文字")
-            # url 可以空，其余不能空
+            # url may be empty; the others may not / url 可以空，其余不能空
             for field in ["item", "value", "date", "source"]:
                 if isinstance(row.get(field), str) and not row[field].strip():
                     errors.append(f"data[{i}].{field} 不能是空的")
 
-    # data.value 不能太长
+    # data.value must not be too long / data.value 不能太长
     if isinstance(obj.get("data"), list):
         for i, row in enumerate(obj["data"]):
             v = row.get("value") if isinstance(row, dict) else None
             if isinstance(v, str) and len(v) > MAX_VALUE_CHARS:
                 errors.append(f"data[{i}].value 太长（{len(v)} 字）：value 只放数值和单位，说明写在 item")
 
+    # Numbers in explanation must appear in data first (#8: facts from tools must not sit only in the "unverified" section)
     # explanation 里的数字必须先出现在 data（#8：工具查到的事实不能只放在"未核实"区）
     if isinstance(obj.get("data"), list) and isinstance(obj.get("explanation"), list):
         data_text = " ".join(
@@ -126,7 +127,7 @@ def check_answer(obj):
             missing = []
             for m in NUMBER_RE.finditer(item):
                 n = m.group()
-                if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1"、"Item 5.02" 是编号，不是数据
+                if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
                     continue
                 if n.replace(",", "") not in data_text:
                     missing.append(n)
@@ -134,7 +135,7 @@ def check_answer(obj):
                 errors.append(f"explanation[{i}] 里的数字 {missing} 不在 data 里："
                               "工具查到或算出来的数字要先放进 data，不确定的就删掉")
 
-    # explanation、limitations 里每一项都要是文字
+    # Every item in explanation and limitations must be text / explanation、limitations 里每一项都要是文字
     for field in ["explanation", "limitations"]:
         if isinstance(obj.get(field), list):
             for i, item in enumerate(obj[field]):
@@ -144,9 +145,9 @@ def check_answer(obj):
     return errors
 
 
-# ========== 3. 显示 ==========
+# ========== 3. Display / 显示 ==========
 def render_answer(obj):
-    """把合格的答案整理成人看的文字。"""
+    """Render a valid answer as readable text."""  # 把合格的答案整理成人看的文字。
     lines = ["答案：" + obj["answer"], ""]
 
     lines.append("📊 数据（来自工具）")

@@ -1,12 +1,12 @@
-"""遮蔽秘密值：任何要离开程序的文字（印到终端、交给模型、写进 logs、送去 Langfuse），
-先把 key 换成 ***。
+"""Redact secrets: any text leaving the program (terminal, model, logs, Langfuse) / 遮蔽秘密值：任何要离开程序的文字（印到终端、交给模型、写进 logs、送去 Langfuse），
+has its keys replaced with *** first. / 先把 key 换成 ***。
 
-这是"出口保险"：工具自己应该不让 key 出现在错误信息里，
-万一哪里漏了（例如以后新加的工具），这里统一挡住。
+This is the "exit safeguard": tools should keep keys out of their error messages themselves, / 这是"出口保险"：工具自己应该不让 key 出现在错误信息里，
+and if one slips (e.g. a tool added later), this catches it in one place. / 万一哪里漏了（例如以后新加的工具），这里统一挡住。
 """
 import config
 
-# 要遮掉的值：所有 key，和带邮箱的 SEC User-Agent
+# Values to redact: every key, plus the SEC User-Agent that contains an email / 要遮掉的值：所有 key，和带邮箱的 SEC User-Agent
 SECRETS = [
     v for v in (
         config.API_KEY,
@@ -18,7 +18,7 @@ SECRETS = [
 
 
 def redact(text):
-    """把文字里的秘密值换成 ***。不是文字就原样返回。"""
+    """Replace secret values in text with ***. Non-text is returned unchanged."""  # 把文字里的秘密值换成 ***。不是文字就原样返回。
     if not isinstance(text, str):
         return text
     for s in SECRETS:

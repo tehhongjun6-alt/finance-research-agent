@@ -1,11 +1,13 @@
-"""Eval 执行器：逐题把问题交给 agent，收集答案和过程，交给评分器打分，存下结果。
+"""Eval runner: give each case to the agent, collect the answer and trajectory, grade it, save the results.
+Eval 执行器：逐题把问题交给 agent，收集答案和过程，交给评分器打分，存下结果。
 
-python evals\\run_eval.py                        跑全部题目
-python evals\\run_eval.py --only gold_2006_11_01  只跑某几题（用逗号分开）
-python evals\\run_eval.py --save-baseline         跑完把这次结果存成基准线 evals/baseline.json
+python evals\\run_eval.py                        run all cases / 跑全部题目
+python evals\\run_eval.py --only gold_2006_11_01  run selected cases, comma-separated / 只跑某几题（用逗号分开）
+python evals\\run_eval.py --save-baseline         save this run as the baseline evals/baseline.json / 跑完把这次结果存成基准线 evals/baseline.json
 
+Every case starts fresh: no short-term memory, nothing written to logs/, no mixing with normal conversations.
 每一题都是全新开始：不带短期记忆、不写进 logs/，不会混进平常的对话记录。
-结果存在 evals/results/（不放进 git）。
+Results go to evals/results/ (not in git). / 结果存在 evals/results/（不放进 git）。
 """
 import contextlib
 import io
@@ -37,7 +39,7 @@ BASELINE_FILE = EVALS / "baseline.json"
 
 
 def show(path):
-    """印路径：在项目里就印相对路径，不在（例如测试用的暂存资料夹）就印完整路径。"""
+    """Print a path: relative if inside the project, full path otherwise (e.g. a test temp folder)."""  # 印路径：在项目里就印相对路径，不在（例如测试用的暂存资料夹）就印完整路径。
     try:
         return path.relative_to(ROOT)
     except ValueError:
@@ -45,7 +47,7 @@ def show(path):
 
 
 def git_commit():
-    """这次是用哪个版本跑的。有还没提交的改动就加上 -dirty。"""
+    """Which version this run used; adds -dirty if there are uncommitted changes."""  # 这次是用哪个版本跑的。有还没提交的改动就加上 -dirty。
     try:
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
                                 capture_output=True, text=True).stdout.strip()
@@ -58,14 +60,14 @@ def git_commit():
 
 @observe(as_type="chain", name="eval_case")
 def run_case(case):
-    """跑一题，返回评分器要的 run 格式（见 graders.py）。"""
-    update_span(name=f"eval:{case['id']}")  # 在 Langfuse 里一眼看出是哪一题
+    """Run one case and return the run format the graders expect (see graders.py)."""  # 跑一题，返回评分器要的 run 格式（见 graders.py）。
+    update_span(name=f"eval:{case['id']}")  # Makes the case easy to spot in Langfuse / 在 Langfuse 里一眼看出是哪一题
     recorder.start()
     output = io.StringIO()
     started = time.perf_counter()
     error = None
     try:
-        # agent 平常会印很多过程，这里收起来存进结果，终端只印每题一行
+        # The agent prints a lot; capture it into the result so the terminal shows one line per case / agent 平常会印很多过程，这里收起来存进结果，终端只印每题一行
         with contextlib.redirect_stdout(output):
             text, answer = run_agent(case["question"])
     except Exception as e:
@@ -73,13 +75,13 @@ def run_case(case):
     seconds = time.perf_counter() - started
     record = recorder.stop()
 
-    # 照 run_agent 的返回值判断是哪一种结果
+    # Classify the outcome from run_agent's return value / 照 run_agent 的返回值判断是哪一种结果
     clarification = False
     if error is None and not isinstance(answer, dict):
         if text.startswith("需要更多信息"):
             clarification, answer = True, text
         else:
-            error = text  # ⛔ 停止、或答案格式一直不合格
+            error = text  # ⛔ stopped, or the answer format never passed / ⛔ 停止、或答案格式一直不合格
             answer = answer if isinstance(answer, str) else None
 
     return {
@@ -151,7 +153,7 @@ def main(argv=None):
         for c in grade["checks"]:
             if not c["passed"]:
                 print(f"        {c['type']}：{c['detail']}")
-        save(path, meta, results)  # 每题都存一次，中途中断也不会全部白跑
+        save(path, meta, results)  # Save after every case so an interrupted run is not wasted / 每题都存一次，中途中断也不会全部白跑
 
     data = save(path, meta, results)
     s = data["summary"]

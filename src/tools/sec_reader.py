@@ -1,10 +1,10 @@
-"""读取 SEC 文件的文字内容（第一版：只读主文件，不读附件）。
+"""Read the text of an SEC filing (first version: main document only, no exhibits). / 读取 SEC 文件的文字内容（第一版：只读主文件，不读附件）。
 
-流程：
-1. 检查连结是不是 SEC 的文件（只允许 www.sec.gov/Archives/edgar/data/ 底下的）
-2. 下载网页（带上 SEC 要求的 User-Agent）
-3. 用 Python 自带的 html.parser 去掉 HTML 标签，变成纯文字
-4. 太长就截断，并告诉模型还有多少没读、下一段从哪里开始（offset）
+Steps: / 流程：
+1. Check the link is an SEC filing (only under www.sec.gov/Archives/edgar/data/) / 1. 检查连结是不是 SEC 的文件（只允许 www.sec.gov/Archives/edgar/data/ 底下的）
+2. Download the page (with the User-Agent SEC requires) / 2. 下载网页（带上 SEC 要求的 User-Agent）
+3. Strip HTML tags with Python's built-in html.parser to get plain text / 3. 用 Python 自带的 html.parser 去掉 HTML 标签，变成纯文字
+4. Truncate if too long, and tell the model how much is left and where the next part starts (offset) / 4. 太长就截断，并告诉模型还有多少没读、下一段从哪里开始（offset）
 """
 import re
 from html import unescape
@@ -20,16 +20,18 @@ ALLOWED_HOST = "www.sec.gov"
 ALLOWED_PATH_PREFIX = "/Archives/edgar/data/"
 
 DEFAULT_MAX_CHARS = 8000
-# 一页最多几个字。要比 agent.py 的 MAX_TOOL_RESULT_CHARS（20,000）小一截：
-# 包装成 JSON 时换行、引号会被转义，字数会变多，再加上 url 等栏位。
+# Max characters per page. Must be well below agent.py's MAX_TOOL_RESULT_CHARS (20,000): / 一页最多几个字。要比 agent.py 的 MAX_TOOL_RESULT_CHARS（20,000）小一截：
+# wrapping in JSON escapes newlines and quotes, adding characters, plus fields like url. / 包装成 JSON 时换行、引号会被转义，字数会变多，再加上 url 等栏位。
+# Leave 5,000 characters of room so the page isn't cut by the global cap (which would also lose next_offset)
 # 留 5,000 字的空间，整页才不会被全局上限剪掉（剪掉会连 next_offset 一起不见）
 MAX_PAGE_CHARS = 15000
 
-# 这些标签里的东西不是给人看的，整段跳过
+# Content inside these tags isn't for people; skip it entirely / 这些标签里的东西不是给人看的，整段跳过
+# ix:header is hidden inline-XBRL machine data; 8-K main documents often start with a big block of it
 # ix:header 是 inline XBRL 隐藏的机器数据，8-K 主文件开头常常有一大段
 SKIP_TAGS = {"script", "style", "head", "ix:header"}
 
-# 这些标签代表"换段"，转成文字时要换行，不然整份文件会挤成一行
+# These tags mean a new paragraph; add a newline when converting, or the whole document becomes one line / 这些标签代表"换段"，转成文字时要换行，不然整份文件会挤成一行
 BLOCK_TAGS = {
     "p", "div", "br", "tr", "li", "table",
     "h1", "h2", "h3", "h4", "h5", "h6", "title",
@@ -37,17 +39,17 @@ BLOCK_TAGS = {
 
 
 class TextExtractor(HTMLParser):
-    """把 HTML 变成纯文字：跳过不该看的标签，在换段的地方加换行。"""
+    """Turn HTML into plain text: skip tags that shouldn't be read, add newlines at paragraph breaks."""  # 把 HTML 变成纯文字：跳过不该看的标签，在换段的地方加换行。
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts = []
-        self.skip_depth = 0  # 目前在几层"要跳过的标签"里面
+        self.skip_depth = 0  # How many "skip" tags deep we are / 目前在几层"要跳过的标签"里面
 
     def handle_starttag(self, tag, attrs):
         if tag in SKIP_TAGS:
             self.skip_depth += 1
-        # 表格里的格子之间加空格，数字才不会黏在一起
+        # Add a space between table cells so numbers don't stick together / 表格里的格子之间加空格，数字才不会黏在一起
         if tag in ("td", "th"):
             self.parts.append(" ")
         if tag in BLOCK_TAGS:
@@ -68,20 +70,20 @@ class TextExtractor(HTMLParser):
 
 
 def html_to_text(html):
-    """HTML → 干净的纯文字。"""
+    """HTML -> clean plain text."""  # HTML → 干净的纯文字。
     parser = TextExtractor()
     parser.feed(html)
     text = unescape(parser.text())
 
-    text = text.replace("\xa0", " ")  # SEC 文件很爱用不换行空格
+    text = text.replace("\xa0", " ")  # SEC filings love non-breaking spaces / SEC 文件很爱用不换行空格
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     text = "\n".join(lines)
-    text = re.sub(r"\n{3,}", "\n\n", text)  # 连续很多空行压成一个
+    text = re.sub(r"\n{3,}", "\n\n", text)  # Collapse runs of blank lines into one / 连续很多空行压成一个
     return text.strip()
 
 
 def check_sec_url(url):
-    """只读 SEC 的文件，避免模型把别的网址丢进来。"""
+    """Only read SEC filings, so the model can't pass in other URLs."""  # 只读 SEC 的文件，避免模型把别的网址丢进来。
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.netloc != ALLOWED_HOST:
         raise ValueError(f"只能读取 https://{ALLOWED_HOST} 的文件，收到: {url}")
@@ -104,11 +106,11 @@ def fetch_text(url):
 
 
 def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
-    """读取一份 SEC 文件的文字内容。
+    """Read the text of one SEC filing. / 读取一份 SEC 文件的文字内容。
 
-    url：get_company_filings 给的原文连结
-    max_chars：这次最多回传几个字
-    offset：从第几个字开始读；第一次是 0，要读下一段就用上次回传的 next_offset
+    url: the document link from get_company_filings / url：get_company_filings 给的原文连结
+    max_chars: max characters to return this time / max_chars：这次最多回传几个字
+    offset: character to start from; 0 the first time, then the next_offset returned last time / offset：从第几个字开始读；第一次是 0，要读下一段就用上次回传的 next_offset
     """
     check_sec_url(url)
     if max_chars < 500:
@@ -135,13 +137,13 @@ def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
         "offset": offset,
         "returned_chars": len(chunk),
         "has_more": has_more,
-        # 还没读完时，告诉模型下一段从哪里开始
+        # Not finished yet: tell the model where the next part starts / 还没读完时，告诉模型下一段从哪里开始
         "next_offset": end if has_more else None,
         "text": chunk,
     }
 
 
-# 先写好说明书，之后接进 agent 时直接用
+# Spec written up front, used directly when wired into the agent / 先写好说明书，之后接进 agent 时直接用
 TOOLS = [
     {
         "type": "function",

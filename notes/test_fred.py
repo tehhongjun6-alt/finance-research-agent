@@ -17,14 +17,14 @@ def show(title, params):
         print(o["date"], o["value"])
 
 
-# 测试 A：CPI 原始数值（指数，不是通胀率）
+# Test A: raw CPI values (an index, not the inflation rate) / 测试 A：CPI 原始数值（指数，不是通胀率）
 show("A. CPI 原始数值", {
     "series_id": "CPIAUCSL",
     "sort_order": "desc",
     "limit": 3,
 })
 
-# 测试 B：同一个 CPI，加上 units=pc1（和去年同期比 → 通胀率）
+# Test B: same CPI with units=pc1 (year-over-year -> inflation rate) / 测试 B：同一个 CPI，加上 units=pc1（和去年同期比 → 通胀率）
 show("B. CPI 加上 units=pc1（通胀率 %）", {
     "series_id": "CPIAUCSL",
     "units": "pc1",
@@ -32,7 +32,7 @@ show("B. CPI 加上 units=pc1（通胀率 %）", {
     "limit": 3,
 })
 
-# 测试 C：只要 2020 年的失业率
+# Test C: unemployment rate for 2020 only / 测试 C：只要 2020 年的失业率
 show("C. 2020 年失业率", {
     "series_id": "UNRATE",
     "observation_start": "2020-01-01",

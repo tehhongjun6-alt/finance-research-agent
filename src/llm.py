@@ -1,4 +1,4 @@
-"""和模型通信的唯一入口。换中转站或换模型，只需要改 .env。"""
+"""The only entry point for talking to the model. Switching relay or model only needs .env changes."""  # 和模型通信的唯一入口。换中转站或换模型，只需要改 .env。
 import time
 
 import requests
@@ -7,14 +7,16 @@ from config import BASE_URL, API_KEY, MODEL
 import recorder
 from tracing import observe, update_generation
 
+# When the relay hiccups (rate limit, 502, timeout), wait and retry. Each number is the wait in seconds before a retry
 # 中转站偶尔出错（限速、502、超时）时，等一下再试。每个数字是重试前等几秒
 RETRY_WAITS = [3, 10]
+# These status codes mean a transient problem worth retrying; 400/401 mean the request itself is wrong, so retrying won't help
 # 这些状态码代表"暂时的问题"，值得重试；400、401 这类是请求本身有错，重试也没用
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
 def post_with_retry(body):
-    """送出请求；遇到暂时的问题就等一下重试，最多重试 len(RETRY_WAITS) 次。"""
+    """Send the request; on a transient problem wait and retry, at most len(RETRY_WAITS) times."""  # 送出请求；遇到暂时的问题就等一下重试，最多重试 len(RETRY_WAITS) 次。
     for attempt in range(len(RETRY_WAITS) + 1):
         last_try = attempt == len(RETRY_WAITS)
         try:
@@ -40,7 +42,9 @@ def post_with_retry(body):
         time.sleep(wait)
 
 
+# as_type="generation": Langfuse treats it as a model call and shows the model and token usage
 # as_type="generation"：Langfuse 会当作模型调用，显示 model 和 token 用量
+# Don't record inputs automatically: the tool specs are identical and long every time, so only messages are recorded
 # 不自动记录输入：tools 说明书每次都一样又很长，只记 messages
 @observe(as_type="generation", capture_input=False, capture_output=False)
 def call_model(messages, tools=None, response_format=None):
@@ -59,9 +63,9 @@ def call_model(messages, tools=None, response_format=None):
     data = resp.json()
     if not data.get("choices"):
         raise RuntimeError(f"中转站的回复里没有 choices：{str(data)[:300]}")
-    # 用 requests 调用，Langfuse 不会自己知道 token 用量，要手动交给它
+    # Called via requests, so Langfuse can't see token usage on its own; pass it in manually / 用 requests 调用，Langfuse 不会自己知道 token 用量，要手动交给它
     usage = data.get("usage") or {}
-    recorder.model_call(usage)  # 给 eval 用；平常没开，不做任何事
+    recorder.model_call(usage)  # For eval; off normally, does nothing / 给 eval 用；平常没开，不做任何事
     update_generation(
         output=data["choices"][0]["message"],
         usage_details={
