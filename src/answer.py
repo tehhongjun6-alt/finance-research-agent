@@ -17,7 +17,7 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
 {
   "answer": "一两句话直接回答问题",
   "data": [
-    {"item": "数据名称", "value": "数值和单位", "date": "数据日期", "source": "FRED / SEC / BNM", "url": "连结，没有就写空字符串"}
+    {"item": "数据名称", "value": "数值和单位", "date": "数据日期", "source": "FRED / SEC / BNM / Alpha Vantage", "url": "连结，没有就写空字符串"}
   ],
   "explanation": ["你自己补充的解释，没有就给空列表"],
   "limitations": ["数据的限制，例如日期、没查到的部分"]

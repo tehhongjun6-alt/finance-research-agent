@@ -1,13 +1,14 @@
 """汇总所有工具。加新的数据源：新建一个文件，然后在这里加一行。"""
-from . import bnm, fred, sec, sec_reader
+from . import bnm, fred, sec, sec_reader, stocks
 
-TOOLS = bnm.TOOLS + fred.TOOLS + sec.TOOLS + sec_reader.TOOLS
+TOOLS = bnm.TOOLS + fred.TOOLS + sec.TOOLS + sec_reader.TOOLS + stocks.TOOLS
 
 TOOL_FUNCTIONS = {
     **bnm.TOOL_FUNCTIONS,
     **fred.TOOL_FUNCTIONS,
     **sec.TOOL_FUNCTIONS,
     **sec_reader.TOOL_FUNCTIONS,
+    **stocks.TOOL_FUNCTIONS,
 }
 
 # 防呆：说明书和函数表的名字必须一一对应

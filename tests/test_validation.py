@@ -30,7 +30,7 @@ CASES = [
     ("多出不存在的参数", "get_opr", {"country": "MY"}, False),
     ("数组里的 enum 错", "get_company_filings", {"cik": "320193", "form_types": ["10-K", "13F"]}, False),
     ("数组正确", "get_company_filings", {"cik": "320193", "form_types": ["10-K", "8-K"]}, True),
-    ("不存在的工具", "get_stock_price", {"ticker": "AAPL"}, False),
+    ("不存在的工具", "get_weather", {"city": "KL"}, False),
 ]
 
 print("=== 1. validate_args ===")
