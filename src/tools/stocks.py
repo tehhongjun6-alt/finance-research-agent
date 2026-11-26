@@ -1,34 +1,38 @@
-"""个股股价工具：用 Alpha Vantage 查美股每日股价。
+"""个股股价工具：用 Twelve Data 查美股每日股价。
 
-免费 key 在 https://www.alphavantage.co/support/#api-key 申请，写进 .env 的 ALPHA_VANTAGE_API_KEY。
-免费额度很小（大约每天 25 次），所以一个问题尽量只查一次。
-
-用的是 TIME_SERIES_DAILY（免费版），compact 模式只回传最近约 100 个交易日。
-注意：这是"未复权"价格，期间如果有拆股，价格会突然跳动。
+免费 key 在 https://twelvedata.com/pricing 申请（Basic 免费方案），写进 .env 的 TWELVE_DATA_API_KEY。
+免费方案有每分钟和每天的次数限制，所以一个问题里同一只股票尽量只查一次。
 """
 import requests
 
-from config import ALPHA_VANTAGE_API_KEY
+from config import TWELVE_DATA_API_KEY
 
-AV_URL = "https://www.alphavantage.co/query"
+TD_URL = "https://api.twelvedata.com/time_series"
 
 
-def av_get(params):
-    if not ALPHA_VANTAGE_API_KEY:
-        raise RuntimeError("没有设置 ALPHA_VANTAGE_API_KEY，查不了个股股价")
-    params = {**params, "apikey": ALPHA_VANTAGE_API_KEY}
-    resp = requests.get(AV_URL, params=params, timeout=30)
+def td_get(params):
+    if not TWELVE_DATA_API_KEY:
+        raise RuntimeError("没有设置 TWELVE_DATA_API_KEY，查不了个股股价")
+    params = {**params, "apikey": TWELVE_DATA_API_KEY}
+    resp = requests.get(TD_URL, params=params, timeout=30)
     # 不用 raise_for_status：它的错误信息会带出完整网址，等于把 key 印出来
+    if resp.status_code == 401:
+        raise RuntimeError("Twelve Data 的 key 无效，或这个股票不在你的方案范围内")
+    if resp.status_code == 429:
+        raise RuntimeError("超过 Twelve Data 免费额度，请稍后再试")
     if resp.status_code != 200:
-        raise RuntimeError(f"Alpha Vantage 返回 {resp.status_code}")
+        raise RuntimeError(f"Twelve Data 返回 {resp.status_code}")
     data = resp.json()
 
-    # Alpha Vantage 出错时也是 200，错误写在 JSON 里
-    if "Error Message" in data:
-        raise RuntimeError("查不到这个股票代码，请确认 ticker 是否正确（例如 NVDA、AAPL）")
-    if "Note" in data or "Information" in data:
-        # 通常是超过免费额度，或这个功能要付费
-        raise RuntimeError(f"Alpha Vantage 拒绝了请求：{data.get('Note') or data.get('Information')}")
+    # Twelve Data 出错时也常常是 200，错误写在 JSON 里
+    if data.get("status") == "error":
+        code = data.get("code")
+        message = data.get("message", "")
+        if code == 429:
+            raise RuntimeError("超过 Twelve Data 免费额度，请稍后再试")
+        if code == 400 and "symbol" in message.lower():
+            raise RuntimeError("查不到这个股票代码，请确认 ticker 是否正确（例如 NVDA、AAPL）")
+        raise RuntimeError(f"Twelve Data 拒绝了请求（{code}）：{message}")
     return data
 
 
@@ -36,51 +40,46 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
     """查一只美股的每日股价。
 
     不给日期：回传最近 limit 个交易日
-    给日期：回传这段期间的每一天（只能查最近约 100 个交易日）
+    给日期：回传这段期间的每一天
     """
     ticker = ticker.strip().upper()
-    data = av_get({"function": "TIME_SERIES_DAILY", "symbol": ticker})
-    series = data.get("Time Series (Daily)", {})
-    if not series:
-        raise RuntimeError(f"{ticker} 没有股价资料")
-
-    # 转成由旧到新的清单
-    prices = []
-    for day in sorted(series):
-        row = series[day]
-        prices.append({
-            "date": day,
-            "open": float(row["1. open"]),
-            "high": float(row["2. high"]),
-            "low": float(row["3. low"]),
-            "close": float(row["4. close"]),
-            "volume": int(row["5. volume"]),
-        })
-
-    earliest = prices[0]["date"]
-    notes = ["价格为未复权收盘价（美元）；期间如有拆股，价格会出现跳动"]
-
+    params = {"symbol": ticker, "interval": "1day", "order": "ASC"}
     if start_date or end_date:
-        if start_date and start_date < earliest:
-            notes.append(f"免费资料只到 {earliest}，更早的日期查不到")
-        prices = [
-            p for p in prices
-            if (not start_date or p["date"] >= start_date) and (not end_date or p["date"] <= end_date)
-        ]
+        if start_date:
+            params["start_date"] = start_date
+        if end_date:
+            params["end_date"] = end_date
+        params["outputsize"] = 5000  # 给了日期就整段拿回来
     else:
-        prices = prices[-limit:]
+        params["outputsize"] = limit
 
-    if not prices:
-        raise RuntimeError(f"{ticker} 在 {start_date} 到 {end_date} 之间没有交易日资料")
+    data = td_get(params)
+    values = data.get("values") or []
+    if not values:
+        raise RuntimeError(f"{ticker} 在这段期间没有股价资料")
+
+    prices = []
+    for row in values:
+        prices.append({
+            "date": row["datetime"][:10],
+            "open": round(float(row["open"]), 4),
+            "high": round(float(row["high"]), 4),
+            "low": round(float(row["low"]), 4),
+            "close": round(float(row["close"]), 4),
+            "volume": int(float(row.get("volume") or 0)),
+        })
+    prices.sort(key=lambda p: p["date"])  # 保险起见再排一次，由旧到新
 
     first, last = prices[0], prices[-1]
     highest = max(prices, key=lambda p: p["high"])
     lowest = min(prices, key=lambda p: p["low"])
+    meta = data.get("meta", {})
 
     return {
         "ticker": ticker,
-        "last_refreshed": data["Meta Data"].get("3. Last Refreshed"),
-        "source": "Alpha Vantage",
+        "exchange": meta.get("exchange"),
+        "currency": meta.get("currency"),
+        "source": "Twelve Data",
         # 程序先算好，模型不用自己算，比较不会算错
         "summary": {
             "start_date": first["date"],
@@ -95,7 +94,7 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
             "trading_days": len(prices),
         },
         "prices": prices,
-        "notes": notes,
+        "notes": ["每日收盘价；期间如有拆股或分红，长期比较时价格可能需要调整"],
     }
 
 
@@ -105,10 +104,9 @@ TOOLS = [
         "function": {
             "name": "get_stock_price",
             "description": (
-                "查一只美股的每日股价（开盘、最高、最低、收盘、成交量），来源 Alpha Vantage。"
+                "查一只美股的每日股价（开盘、最高、最低、收盘、成交量），来源 Twelve Data。"
                 "会附上期间涨跌幅、最高价、最低价，直接引用 summary，不要自己重算。"
-                "只能查最近约 100 个交易日；价格未复权。"
-                "免费额度很小，一个问题里同一只股票只查一次，用 start_date / end_date 一次查完整段期间。"
+                "免费额度有限，一个问题里同一只股票只查一次，用 start_date / end_date 一次查完整段期间。"
             ),
             "parameters": {
                 "type": "object",
