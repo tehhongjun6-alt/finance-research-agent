@@ -3,6 +3,8 @@
 免费 key 在 https://twelvedata.com/pricing 申请（Basic 免费方案），写进 .env 的 TWELVE_DATA_API_KEY。
 免费方案有每分钟和每天的次数限制，所以一个问题里同一只股票尽量只查一次。
 """
+from datetime import date, timedelta
+
 import requests
 
 from config import TWELVE_DATA_API_KEY
@@ -48,7 +50,10 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
         if start_date:
             params["start_date"] = start_date
         if end_date:
-            params["end_date"] = end_date
+            # Twelve Data 的 end_date 不包含当天（查到 11-25 只会回传到 11-24），
+            # 所以多加一天，让"到 11-25"真的包含 11-25
+            next_day = date.fromisoformat(end_date) + timedelta(days=1)
+            params["end_date"] = next_day.isoformat()
         params["outputsize"] = 5000  # 给了日期就整段拿回来
     else:
         params["outputsize"] = limit
@@ -69,6 +74,10 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
             "volume": int(float(row.get("volume") or 0)),
         })
     prices.sort(key=lambda p: p["date"])  # 保险起见再排一次，由旧到新
+    if end_date:
+        prices = [p for p in prices if p["date"] <= end_date]  # 多加的那一天不要算进去
+    if not prices:
+        raise RuntimeError(f"{ticker} 在这段期间没有股价资料")
 
     first, last = prices[0], prices[-1]
     highest = max(prices, key=lambda p: p["high"])
