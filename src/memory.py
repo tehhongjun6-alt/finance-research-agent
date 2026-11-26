@@ -1,7 +1,9 @@
 """短期记忆：记住最近几轮的"问题 + 最终答案"，让 agent 能接着上一题聊。
 
 设计原则：
-- 只记问题和最终答案（4b 的结构化 JSON），不记工具的原始结果
+- 只记问题和精简后的答案：answer + data（data 去掉 url），不记工具原始结果
+- explanation、limitations 不记：前者没经过核实，后者大多只跟当题有关
+- 完整答案另外存在 logs/（见 log.py），给"对话总结"和人回头看
 - 最多留 max_turns 轮，总字数最多 max_chars；超过就从最旧的一轮开始丢
 - 丢掉就是丢掉，不压缩（长期记忆以后再做）
 
@@ -17,11 +19,25 @@ DEFAULT_MAX_TURNS = 10
 DEFAULT_MAX_CHARS = 15000
 
 
+MEMORY_DATA_FIELDS = ["item", "value", "date", "source"]  # data 每笔只留这些（不要 url）
+
+
+def slim_answer(answer):
+    """把完整答案精简成记忆用的版本：只留 answer + data（去掉 url）。"""
+    return {
+        "answer": answer.get("answer", ""),
+        "data": [
+            {k: row.get(k, "") for k in MEMORY_DATA_FIELDS}
+            for row in answer.get("data", []) if isinstance(row, dict)
+        ],
+    }
+
+
 def answer_to_text(answer):
     """答案可能是字典（4b 的 JSON）或普通文字（例如反问、出错信息），统一转成文字。"""
     if isinstance(answer, str):
         return answer
-    return json.dumps(answer, ensure_ascii=False)
+    return json.dumps(slim_answer(answer), ensure_ascii=False)
 
 
 class ShortMemory:

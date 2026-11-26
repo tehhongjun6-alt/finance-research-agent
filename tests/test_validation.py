@@ -161,4 +161,44 @@ _, answer = agent.run_agent("测试", memory)
 assert answer is None
 print("  ✓ 出错时不存进记忆")
 
+print("\n=== 5. 记忆只存精简版 + 完整版存 logs ===")
+full = {
+    "answer": "英伟达本月下跌",
+    "data": [{"item": "NVDA 收盘", "value": "125.53", "date": "2026-11-20",
+              "source": "Twelve Data", "url": "https://example.com/very/long/url"}],
+    "explanation": ["没核实的推论"],
+    "limitations": ["只跟当题有关的限制"],
+}
+m = ShortMemory()
+m.add("英伟达怎么了？", full)
+stored = json.loads(m.turns[0]["answer"])
+assert set(stored) == {"answer", "data"}, stored
+assert stored["data"][0] == {"item": "NVDA 收盘", "value": "125.53",
+                             "date": "2026-11-20", "source": "Twelve Data"}, stored
+print("  ✓ 记忆只留 answer + data，data 去掉 url")
+assert "explanation" in full and full["data"][0]["url"]
+print("  ✓ 原本的答案没有被改动（屏幕显示照旧）")
+
+m.add("那利润呢？", "请问是哪一家公司？")
+assert m.turns[1]["answer"] == "请问是哪一家公司？"
+print("  ✓ 反问这类普通文字照原样存")
+
+import tempfile  # noqa: E402
+import time  # noqa: E402
+from log import ConversationLog  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    log = ConversationLog(d)
+    p1 = log.add("英伟达怎么了？", full, "显示文字")
+    log.add("出错的一题", None, "⛔ 模型调用失败")
+    lines = p1.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    rec = json.loads(lines[0])
+    assert rec["answer"] == full and rec["display"] == "显示文字"
+    print("  ✓ logs 存完整答案（含 explanation、url），出错的一题也记")
+    log.new_file()
+    time.sleep(1.1)  # 文件名精确到秒
+    p2 = log.add("新话题", "好", "好")
+    assert p2 != p1
+    print("  ✓ new 之后写进新的文件")
+
 print("\n全部通过 ✅")
