@@ -8,6 +8,7 @@ from datetime import date, timedelta
 import requests
 
 from config import TWELVE_DATA_API_KEY
+from tools.downsample import downsample
 
 TD_URL = "https://api.twelvedata.com/time_series"
 
@@ -38,11 +39,24 @@ def td_get(params):
     return data
 
 
+def merge_candles(rows):
+    """把一期（例如一周、一个月）的每日价格合并成一根：
+    开盘取第一天，收盘取最后一天，最高最低取整期的极值，成交量加总。"""
+    return {
+        "date": rows[-1]["date"],
+        "open": rows[0]["open"],
+        "high": max(r["high"] for r in rows),
+        "low": min(r["low"] for r in rows),
+        "close": rows[-1]["close"],
+        "volume": sum(r["volume"] for r in rows),
+    }
+
+
 def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
-    """查一只美股的每日股价。
+    """查一只美股（或黄金、白银）的股价。
 
     不给日期：回传最近 limit 个交易日
-    给日期：回传这段期间的每一天
+    给日期：回传这段期间；超过 150 个交易日就自动降频成每周或每月
     """
     ticker = ticker.strip().upper()
     params = {"symbol": ticker, "interval": "1day", "order": "ASC"}
@@ -84,6 +98,16 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
     lowest = min(prices, key=lambda p: p["low"])
     meta = data.get("meta", {})
 
+    # summary 已经用完整的每日数据算好了，这里才降频，所以涨跌幅、最高最低不会失真
+    sampled, frequency = downsample(prices, merge=merge_candles)
+    notes = ["期间如有拆股或分红，长期比较时价格可能需要调整"]
+    if frequency:
+        notes.insert(0, (
+            f"期间共 {len(prices)} 个交易日，prices 已降频为{frequency}一根"
+            "（日期是该期最后一个交易日，最高最低取整期极值）；"
+            "summary 用完整每日数据计算，引用期间涨跌和最高最低时以 summary 为准"
+        ))
+
     return {
         "ticker": ticker,
         "exchange": meta.get("exchange"),
@@ -102,8 +126,9 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
             "period_low_date": lowest["date"],
             "trading_days": len(prices),
         },
-        "prices": prices,
-        "notes": ["每日收盘价；期间如有拆股或分红，长期比较时价格可能需要调整"],
+        "prices_frequency": frequency or "每日",
+        "prices": sampled,
+        "notes": notes,
     }
 
 
@@ -113,14 +138,16 @@ TOOLS = [
         "function": {
             "name": "get_stock_price",
             "description": (
-                "查一只美股的每日股价（开盘、最高、最低、收盘、成交量），来源 Twelve Data。"
+                "查一只美股的股价（开盘、最高、最低、收盘、成交量），来源 Twelve Data。"
+                "也能查黄金 XAU/USD、白银 XAG/USD（美元/盎司）；FRED 没有金价，查金价直接用这个工具。"
+                "期间超过约 150 个交易日会自动降频成每周或每月，所以长期走势也只要查一次。"
                 "会附上期间涨跌幅、最高价、最低价，直接引用 summary，不要自己重算。"
                 "免费额度有限，一个问题里同一只股票只查一次，用 start_date / end_date 一次查完整段期间。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "ticker": {"type": "string", "description": "美股代码，例如 NVDA、AAPL"},
+                    "ticker": {"type": "string", "description": "美股代码，例如 NVDA、AAPL；黄金 XAU/USD，白银 XAG/USD"},
                     "start_date": {"type": "string", "format": "date", "description": "开始日期 YYYY-MM-DD"},
                     "end_date": {"type": "string", "format": "date", "description": "结束日期 YYYY-MM-DD"},
                     "limit": {

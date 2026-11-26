@@ -395,4 +395,112 @@ with tempfile.TemporaryDirectory() as d:
     assert ppt.make_ppt(log2.path, Path(d) / "reports") is None
     print("  ✓ 没有成功的问答就不生成")
 
+
+# ========== 11. 工具输出上限 ==========
+print("\n=== 11. 工具输出上限 ===")
+from datetime import date as _date, timedelta as _td  # noqa: E402
+from tools import stocks, fred  # noqa: E402
+from tools.downsample import downsample  # noqa: E402
+
+# 造十年的每日数据（只算平日），不上网
+_days = []
+_d = _date(2015, 11, 2)
+while _d <= _date(2026, 11, 26):
+    if _d.weekday() < 5:
+        _days.append(_d.isoformat())
+    _d += _td(days=1)
+assert len(_days) > 2800
+
+# 11a. downsample 本身
+rows = [{"date": d, "v": i} for i, d in enumerate(_days)]
+small, freq = downsample(rows[:100])
+assert freq is None and len(small) == 100
+print("  ✓ 150 笔以内不降频")
+monthly, freq = downsample(rows)
+assert freq == "每月" and len(monthly) <= 150
+assert monthly[-1] == rows[-1]  # 每期取最后一笔，最后一个点就是最新值
+print(f"  ✓ 十年每日 {len(rows)} 笔 → {freq} {len(monthly)} 笔，最新值保留")
+weekly, freq = downsample(rows[:400])
+assert freq == "每周" and len(weekly) <= 150
+print("  ✓ 一年多的数据选最细的可用频率（每周）")
+
+# 11b. get_stock_price：十年每日 → 每月，summary 仍用每日数据
+_spike = _days[1000]  # 在某一天放一个最高价，降频后看有没有漏掉
+
+
+def _fake_td(params):
+    values = [{"datetime": d, "open": "10", "high": ("999" if d == _spike else "11"),
+               "low": "9", "close": "10.5", "volume": "100"} for d in _days]
+    return {"values": values, "meta": {"exchange": "TEST", "currency": "USD"}}
+
+
+stocks.td_get = _fake_td
+r = stocks.get_stock_price("XAU/USD", start_date="2015-11-01", end_date="2026-11-26")
+assert r["prices_frequency"] == "每月" and len(r["prices"]) <= 150
+assert r["summary"]["trading_days"] == len(_days)
+assert r["summary"]["period_high"] == 999 and r["summary"]["period_high_date"] == _spike
+spike_month = [p for p in r["prices"] if p["date"][:7] == _spike[:7]][0]
+assert spike_month["high"] == 999  # 合并成月线时，最高价取整月极值
+assert "降频" in r["notes"][0]
+size = len(json.dumps(r, ensure_ascii=False))
+assert size < 20000, size
+print(f"  ✓ 股价十年 → 月线 {len(r['prices'])} 根，{size:,} 字；summary 和月线都没漏掉最高价")
+
+
+# 11c. get_fred_series：十年每日 → 每月，附 summary
+def _fake_fred(path, params):
+    if path == "/series":
+        return {"seriess": [{"id": "DGS10", "title": "10Y", "frequency": "Daily",
+                             "seasonal_adjustment": "NSA", "units": "Percent"}]}
+    obs = [{"date": d, "value": ("9.99" if d == _spike else "4.0")} for d in _days]
+    obs[5]["value"] = "."  # 缺值要被丢掉
+    return {"observations": obs}
+
+
+fred.fred_get = _fake_fred
+r = fred.get_fred_series("DGS10", start_date="2015-11-01", end_date="2026-11-26")
+assert len(r["observations"]) <= 150 and "降频" in r["note"]
+assert r["summary"]["high"] == {"date": _spike, "value": 9.99}
+assert r["summary"]["count"] == len(_days) - 1
+size = len(json.dumps(r, ensure_ascii=False))
+assert size < 20000, size
+print(f"  ✓ FRED 十年每日 → {len(r['observations'])} 笔，{size:,} 字；summary 有期间最高")
+r = fred.get_fred_series("DGS10")
+assert len(r["observations"]) == 12 and "summary" not in r
+print("  ✓ 没给日期时照旧回传最新 12 笔")
+
+# 11d. 最后一道保险：任何工具结果超过上限都会被截断
+huge = {"rows": ["x" * 100] * 1000}  # 约 10 万字
+msg = agent.tool_message({"id": "t", "function": {"name": "fake"}}, huge)
+body = json.loads(msg["content"])
+assert body["truncated"] is True and body["original_chars"] > 100000
+assert len(msg["content"]) < agent.MAX_TOOL_RESULT_CHARS + 1000
+print(f"  ✓ 10 万字的结果被截断，附说明，最后只送 {len(msg['content']):,} 字")
+normal = agent.tool_message({"id": "t", "function": {"name": "fake"}}, {"a": 1})
+assert json.loads(normal["content"]) == {"a": 1}
+print("  ✓ 正常大小的结果原样送出")
+
+# 11e. read_filing 最大页不能撞到全局上限（撞到会连 next_offset 一起被剪掉）
+from tools import sec_reader  # noqa: E402
+
+assert sec_reader.MAX_PAGE_CHARS < agent.MAX_TOOL_RESULT_CHARS
+schema_max = sec_reader.TOOLS[0]["function"]["parameters"]["properties"]["max_chars"]["maximum"]
+assert schema_max == sec_reader.MAX_PAGE_CHARS
+# 造一份"换行特别多"的文件：一格一行的表格，转义后字数膨胀最明显
+_rows = "".join(f'<tr><td>"Item {i}"</td><td>{i * 1.5}</td></tr>' for i in range(20000))
+sec_reader.fetch_text = lambda url: f"<html><body><table>{_rows}</table></body></html>"
+_url = "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm"
+page = sec_reader.read_filing(_url, max_chars=sec_reader.MAX_PAGE_CHARS)
+msg = agent.tool_message({"id": "t", "function": {"name": "read_filing"}}, page)
+body = json.loads(msg["content"])
+assert "truncated" not in body, "最大页被全局上限剪掉了"
+assert body["has_more"] is True and body["next_offset"] == sec_reader.MAX_PAGE_CHARS
+print(f"  ✓ read_filing 最大页（换行很多的文件）包装后 {len(msg['content']):,} 字，没被剪，书签还在")
+try:
+    sec_reader.read_filing(_url, max_chars=sec_reader.MAX_PAGE_CHARS + 1)
+    raise AssertionError("超过一页上限应该报错")
+except ValueError:
+    pass
+print("  ✓ 直接调用时要求超过一页上限会报错")
+
 print("\n全部通过 ✅")

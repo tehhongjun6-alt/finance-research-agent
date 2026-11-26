@@ -7,6 +7,7 @@
 import requests
 
 from config import FRED_API_KEY
+from tools.downsample import downsample
 
 FRED_BASE = "https://api.stlouisfed.org/fred"
 
@@ -115,8 +116,28 @@ def get_fred_series(series_id, limit=12, units="lin", start_date=None, end_date=
         for o in observations
         if o["value"] != "."  # "." 代表没有数据，丢掉
     ]
+    extra = {}
     if not (start_date or end_date):
         result = result[:limit]
+    elif result:
+        # 日期范围可能很长（例如十年的每日数据约 2,500 笔）：
+        # 先用完整数据算好 summary，再降频，最高最低才不会因为降频而漏掉
+        highest = max(result, key=lambda o: o["value"])
+        lowest = min(result, key=lambda o: o["value"])
+        extra["summary"] = {
+            "start": result[0],
+            "end": result[-1],
+            "high": highest,
+            "low": lowest,
+            "count": len(result),
+        }
+        sampled, frequency = downsample(result)
+        if frequency:
+            extra["note"] = (
+                f"期间共 {len(result)} 笔，observations 已降频为{frequency}一笔（取每期最后一个值）；"
+                "期间最高最低和起讫值以 summary 为准"
+            )
+            result = sampled
 
     return {
         "series_id": info["id"],
@@ -127,6 +148,7 @@ def get_fred_series(series_id, limit=12, units="lin", start_date=None, end_date=
         # 用了 pc1 等转换时，数字的意思就变了，要讲清楚，免得模型看到 "Index" 却拿到 3.7
         "values_are": UNITS_MEANING[units],
         "observations": result,
+        **extra,
     }
 
 
@@ -186,7 +208,7 @@ TOOLS = [
                     "start_date": {
                         "type": "string",
                         "format": "date",
-                        "description": "开始日期 YYYY-MM-DD。要查某段历史时才填，填了就忽略 limit",
+                        "description": "开始日期 YYYY-MM-DD。要查某段历史时才填，填了就忽略 limit；超过 150 笔会自动降频并附 summary",
                     },
                     "end_date": {
                         "type": "string",

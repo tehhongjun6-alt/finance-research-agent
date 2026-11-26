@@ -19,6 +19,10 @@ ALLOWED_HOST = "www.sec.gov"
 ALLOWED_PATH_PREFIX = "/Archives/edgar/data/"
 
 DEFAULT_MAX_CHARS = 8000
+# 一页最多几个字。要比 agent.py 的 MAX_TOOL_RESULT_CHARS（20,000）小一截：
+# 包装成 JSON 时换行、引号会被转义，字数会变多，再加上 url 等栏位。
+# 留 5,000 字的空间，整页才不会被全局上限剪掉（剪掉会连 next_offset 一起不见）
+MAX_PAGE_CHARS = 15000
 
 # 这些标签里的东西不是给人看的，整段跳过
 # ix:header 是 inline XBRL 隐藏的机器数据，8-K 主文件开头常常有一大段
@@ -108,6 +112,8 @@ def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
     check_sec_url(url)
     if max_chars < 500:
         raise ValueError("max_chars 不能小于 500")
+    if max_chars > MAX_PAGE_CHARS:
+        raise ValueError(f"max_chars 不能大于 {MAX_PAGE_CHARS}")
     if offset < 0:
         raise ValueError("offset 不能是负数")
 
@@ -155,7 +161,7 @@ TOOLS = [
                     "max_chars": {
                         "type": "integer",
                         "minimum": 500,
-                        "maximum": 20000,
+                        "maximum": MAX_PAGE_CHARS,
                         "description": f"最多回传几个字，默认 {DEFAULT_MAX_CHARS}",
                     },
                     "offset": {

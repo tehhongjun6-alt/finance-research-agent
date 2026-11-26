@@ -13,6 +13,9 @@ from validation import validate_args
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
 
+# 单个工具结果最多交给模型多少字（约 1 万 tokens）。正常的工具结果都远小于这个数
+MAX_TOOL_RESULT_CHARS = 20000
+
 # 同一个工具连续失败几次就停止，避免模型一直用错的参数重试、白白烧钱
 MAX_TOOL_FAILURES = 3
 
@@ -30,10 +33,27 @@ def build_system_prompt():
 
 
 def tool_message(tool_call, payload):
+    content = json.dumps(payload, ensure_ascii=False)
+
+    # 输出上限（最后一道保险）：工具自己应该控制大小，万一忘了，这里统一截断。
+    # 工具结果会留在对话里、每一轮重送，太大会让每次模型调用都变慢变贵。
+    if len(content) > MAX_TOOL_RESULT_CHARS:
+        name = tool_call["function"]["name"]
+        print(f"  ✂ {name} 结果 {len(content):,} 字，超过上限，截断为 {MAX_TOOL_RESULT_CHARS:,} 字")
+        content = json.dumps({
+            "truncated": True,
+            "original_chars": len(content),
+            "note": (
+                f"结果太长，只保留前 {MAX_TOOL_RESULT_CHARS} 字，后面的数据看不到。"
+                "需要完整数据时，请缩小日期范围或减少数量后重查；不要猜测被截掉的部分。"
+            ),
+            "partial": content[:MAX_TOOL_RESULT_CHARS],
+        }, ensure_ascii=False)
+
     return {
         "role": "tool",
         "tool_call_id": tool_call["id"],
-        "content": json.dumps(payload, ensure_ascii=False),
+        "content": content,
     }
 
 
