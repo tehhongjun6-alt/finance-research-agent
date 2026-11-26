@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8")  # Windows 终端也能印 ✓ ⚠
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import agent  # noqa: E402
@@ -72,13 +74,13 @@ GOOD_ANSWER = json.dumps({
     "limitations": [],
 }, ensure_ascii=False)
 
-agent.make_plan = lambda q: None  # 跳过规划，只测执行阶段
+agent.make_plan = lambda q, h="": None  # 跳过规划，只测执行阶段
 
 print("\n=== 2. 停止规则 ===")
 
 # 2a. 模型一直传错参数 → 第 3 次停止，不会无限循环
 agent.call_model = fake_model([tool_call_reply("get_opr_history", {"year": "2025"})] * 20)
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert "连续失败 3 次" in result, result
 print("  ✓ 同一工具连续失败 3 次就停止")
 
@@ -89,7 +91,7 @@ agent.call_model = fake_model([
     tool_call_reply("get_opr_history", {"year": 2025}),
     final_reply(GOOD_ANSWER),
 ])
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert result.startswith("答案：OPR 是 2.75%"), result
 print("  ✓ 模型看到错误后改正，可以继续完成")
 
@@ -97,29 +99,66 @@ print("\n=== 3. 最终答案格式（4b） ===")
 
 # 3a. 第一次交普通文字 → 退回 → 第二次交合格 JSON → 显示整理好的文字
 agent.call_model = fake_model([final_reply("OPR 是 2.75%"), final_reply(GOOD_ANSWER)])
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert "📊 数据（来自工具）" in result and "💬 模型补充说明" in result, result
 print("  ✓ 格式不合格会退回，改好后正常显示")
 
 # 3b. 一直不合格 → 退回 2 次后放弃，显示原文
 agent.call_model = fake_model([final_reply("OPR 是 2.75%")] * 3)
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert result.startswith("⚠ 答案格式不合格"), result
 print("  ✓ 一直不合格就停止，显示原文")
 
 # 2c. 中转站坏掉 → 直接停止返回，不重试
 agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
 print("  ✓ 模型调用失败就停止")
 
 # 2d. 规划阶段也坏掉 → 跳过规划，进入执行后停止
-def broken_plan(q):
+def broken_plan(q, h=""):
     raise RuntimeError("timeout")
 agent.make_plan = broken_plan
 agent.call_model = fake_model([RuntimeError("timeout")])
-result = agent.run_agent("测试")
+result, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
 print("  ✓ 规划失败不会崩溃")
+
+print("\n=== 4. 短期记忆 ===")
+from memory import ShortMemory  # noqa: E402
+
+memory = ShortMemory()
+memory.add("苹果 2024 营收多少？", json.loads(GOOD_ANSWER))
+
+# 记录 planner 和模型各自收到了什么
+seen = {}
+def spy_plan(q, history_text=""):
+    seen["history"] = history_text
+    return None
+def spy_model(messages, tools=None, response_format=None):
+    seen["messages"] = list(messages)  # 存副本：agent 之后还会往同一个清单加东西
+    return final_reply(GOOD_ANSWER)
+
+agent.make_plan = spy_plan
+agent.call_model = spy_model
+text, answer = agent.run_agent("那利润呢？", memory)
+
+assert "苹果 2024 营收多少？" in seen["history"], seen["history"]
+print("  ✓ planner 看得到之前的对话")
+
+roles = [m["role"] for m in seen["messages"]]
+assert roles == ["system", "user", "assistant", "user"], roles
+assert seen["messages"][1]["content"] == "苹果 2024 营收多少？"
+assert seen["messages"][-1]["content"].startswith("那利润呢？")
+print("  ✓ 模型收到的顺序：system → 上一轮问答 → 新问题")
+
+assert isinstance(answer, dict) and text.startswith("答案：")
+print("  ✓ 返回 (显示文字, 存记忆用的 JSON)")
+
+# 出错时第二个是 None，main.py 就不会把错误记进去
+agent.call_model = fake_model([RuntimeError("502")])
+_, answer = agent.run_agent("测试", memory)
+assert answer is None
+print("  ✓ 出错时不存进记忆")
 
 print("\n全部通过 ✅")

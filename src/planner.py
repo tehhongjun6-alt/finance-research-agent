@@ -63,11 +63,13 @@ def validate_plan(plan):
     return plan
 
 
-def make_plan(question):
+def make_plan(question, history_text=""):
+    """history_text：短期记忆转成的文字（memory.to_text()），用来补完整"那利润呢？"这类追问。"""
     prompt = (
         PLANNER_PROMPT
         .replace("{today}", date.today().isoformat())
         .replace("{tool_list}", tool_list_text())
+        .replace("{history}", history_text or "（没有之前的对话）")
     )
     messages = [
         {"role": "system", "content": prompt},

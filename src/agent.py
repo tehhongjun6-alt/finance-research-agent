@@ -74,11 +74,16 @@ def run_tool(tool_call):
     return tool_message(tool_call, result), None
 
 
-def run_agent(question):
+def run_agent(question, memory=None):
+    """回答一个问题。
+
+    memory：短期记忆（memory.ShortMemory），可以不传。
+    返回 (给人看的文字, 要存进记忆的答案)；出错时第二个是 None，表示不用记。
+    """
     # ---------- 阶段 1：规划 ----------
     print("\n[规划] 拆解问题...")
     try:
-        plan = make_plan(question)
+        plan = make_plan(question, memory.to_text() if memory else "")
     except Exception as e:
         # 规划失败不致命，跳过规划直接执行
         print(f"  ⚠ 规划调用失败，跳过规划: {e}")
@@ -87,7 +92,8 @@ def run_agent(question):
     if plan:
         print_plan(plan)
         if plan.get("needs_clarification"):
-            return f"需要更多信息：{plan['clarification_question']}"
+            text = f"需要更多信息：{plan['clarification_question']}"
+            return text, text  # 反问也要记，用户下一句可能就是在回答它
 
     user_content = question
     if plan:
@@ -97,10 +103,10 @@ def run_agent(question):
         )
 
     # ---------- 阶段 2：执行 ----------
-    messages = [
-        {"role": "system", "content": build_system_prompt()},
-        {"role": "user", "content": user_content},
-    ]
+    messages = [{"role": "system", "content": build_system_prompt()}]
+    if memory:
+        messages += memory.to_messages()  # 前几轮的问答，放在新问题前面
+    messages.append({"role": "user", "content": user_content})
 
     failures = {}  # 工具名 → 连续失败次数
     answer_retries = 0  # 最终答案格式不合格、退回重写的次数
@@ -114,7 +120,7 @@ def run_agent(question):
         try:
             data = call_model(messages, TOOLS)
         except Exception as e:
-            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{e}"
+            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{e}", None
 
         choice = data["choices"][0]
         message = choice["message"]
@@ -128,14 +134,15 @@ def run_agent(question):
 
             if not errors:
                 print(f"[第 {step} 轮] 模型认为已经够了，答案格式合格，结束")
-                return render_answer(answer)
+                return render_answer(answer), answer
 
             # 格式不合格：退回给模型重写，最多 MAX_ANSWER_RETRIES 次
             answer_retries += 1
             print(f"[第 {step} 轮] ⚠ 答案格式不合格（第 {answer_retries} 次）: {errors}")
             if answer_retries > MAX_ANSWER_RETRIES:
                 # 重写还是不行，就直接给原文，至少用户看得到内容
-                return "⚠ 答案格式不合格，以下是模型原文：\n\n" + (message["content"] or "")
+                raw = message["content"] or ""
+                return "⚠ 答案格式不合格，以下是模型原文：\n\n" + raw, raw
 
             messages.append({
                 "role": "user",
@@ -160,7 +167,7 @@ def run_agent(question):
                 return (
                     f"⛔ 工具 {name} 连续失败 {failures[name]} 次，已停止。\n"
                     f"最后一次错误：{error}"
-                )
+                ), None
 
     # 停止条件 3：总轮数上限
-    return f"⛔ 超过 {MAX_STEPS} 轮上限，强制停止。"
+    return f"⛔ 超过 {MAX_STEPS} 轮上限，强制停止。", None
