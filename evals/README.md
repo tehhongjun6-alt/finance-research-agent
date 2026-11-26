@@ -1,20 +1,42 @@
 # Evals
 
-测量 agent 的回答质量。分四次建立，目前完成第 2 次。
+测量 agent 的回答质量。分四次建立，目前完成第 3 次。
 
 | 次 | 内容 | 状态 |
 |---|---|---|
 | 1 | `cases.json` 题目和标准答案，`check_cases.py` 检查题目本身 | ✅ |
 | 2 | `graders.py` 评分器（数字比对含单位和误差、文字、工具、效率），`test_graders.py` 离线测试 | ✅ |
-| 3 | `run_eval.py` 执行器 + 第一次正式运行（基准线） | ⬜ |
+| 3 | `run_eval.py` 执行器 + 第一次正式运行（基准线 13/14） | ✅ |
 | 4 | 和基准线逐题比较、错误分析、`--repeat` 等 | ⬜ |
+
+## 跑 eval（会调用模型、花 tokens）
+
+```powershell
+python evals\run_eval.py
+```
+跑全部题目（约 29 万 tokens、8 分钟）。
+
+```powershell
+python evals\run_eval.py --only gold_2006_11_01
+```
+只跑某几题，逗号分开。修 bug 时用这个。
+
+```powershell
+python evals\run_eval.py --save-baseline
+```
+跑完把结果存成 `evals/baseline.json`。
+
+每次结果存在 `evals/results/<时间>_<版本>.json`（不放进 git），有完整答案、工具调用、tokens、Langfuse trace 编号。
 
 ## 测试
 
 ```powershell
 python evals\test_graders.py
 ```
-用假的答案测试评分器，不上网、不花钱。
+```powershell
+python evals\test_run_eval.py
+```
+用假的答案 / 假的 agent 测试评分器和执行器，不上网、不花钱。
 
 ## 检查题目
 

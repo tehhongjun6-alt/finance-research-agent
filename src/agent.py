@@ -8,6 +8,7 @@ from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
 from tools import TOOLS, TOOL_FUNCTIONS
+import recorder
 from redact import redact
 from tracing import observe, update_span
 from validation import validate_args
@@ -63,6 +64,7 @@ def tool_message(tool_call, payload):
 def run_tool(tool_call):
     """包一层：执行工具，再把名字、参数、结果、有没有出错记到 trace。"""
     message, error = _run_tool(tool_call)
+    recorder.tool_call(tool_call["function"]["name"], tool_call["function"]["arguments"], error)
     update_span(
         name=tool_call["function"]["name"],
         input=tool_call["function"]["arguments"],

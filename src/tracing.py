@@ -50,6 +50,10 @@ if ENABLED:
     def flush():
         _client.flush()
 
+    def current_trace_id():
+        """目前这条 trace 的编号（要在 @observe 的函数里面呼叫）。"""
+        return _client.get_current_trace_id()
+
 else:
     def observe(**kwargs):
         def decorator(fn):
@@ -64,3 +68,6 @@ else:
 
     def flush():
         pass
+
+    def current_trace_id():
+        return None

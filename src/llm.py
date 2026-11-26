@@ -2,6 +2,7 @@
 import requests
 
 from config import BASE_URL, API_KEY, MODEL
+import recorder
 from tracing import observe, update_generation
 
 # as_type="generation"：Langfuse 会当作模型调用，显示 model 和 token 用量
@@ -31,6 +32,7 @@ def call_model(messages, tools=None, response_format=None):
     data = resp.json()
     # 用 requests 调用，Langfuse 不会自己知道 token 用量，要手动交给它
     usage = data.get("usage") or {}
+    recorder.model_call(usage)  # 给 eval 用；平常没开，不做任何事
     update_generation(
         output=data["choices"][0]["message"],
         usage_details={
