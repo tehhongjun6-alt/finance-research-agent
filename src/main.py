@@ -1,4 +1,6 @@
 """Program entry: read the user's question -> hand it to the agent -> print the answer."""  # 程序入口：读用户问题 → 交给 agent → 打印答案。
+import contextlib
+import io
 import sys
 
 from agent import run_agent
@@ -15,18 +17,39 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.stderr.reconfigure(encoding="utf-8")
 
 
+def ask(question, memory=None, verbose=False):
+    """Run the agent; hide its step-by-step output unless verbose."""  # 执行 agent；不是 verbose 时，把过程输出收起来不印
+    if verbose:
+        return run_agent(question, memory)
+    print("思考中…", flush=True)
+    with contextlib.redirect_stdout(io.StringIO()):
+        return run_agent(question, memory)
+
+
+def short_text(text, answer):
+    """Only the answer sentence; clarifications and errors are shown in full."""  # 只显示答案那一句；反问和出错照原样显示
+    if isinstance(answer, dict):
+        return "答案：" + answer["answer"]
+    return text
+
+
 def main():
+    args = sys.argv[1:]
+    verbose = "--verbose" in args  # Show planning, tool calls and full answers / 显示规划、工具调用和完整答案
+    args = [a for a in args if a != "--verbose"]
+
     # Usage 1: python main.py "马来西亚 OPR 是多少？" -> ask once and exit, no memory needed / 用法 1：python main.py "马来西亚 OPR 是多少？"  → 问一次就结束，不需要记忆
-    if len(sys.argv) > 1:
-        question = " ".join(sys.argv[1:])
-        text, _ = run_agent(question)
-        print(text)
+    if args:
+        text, answer = ask(" ".join(args), verbose=verbose)
+        print(text if verbose else short_text(text, answer))
         return
 
     # Usage 2: python main.py -> conversation mode, ask repeatedly, remembers recent turns / 用法 2：python main.py  → 进入对话模式，可以一直问，会记得最近几轮
-    print("金融研究 Agent（输入 exit 退出，new 开新话题，summary 生成总结报告，slides 生成网页简报，ppt 生成 PPT）")
+    print("金融研究 Agent（输入 exit 退出，new 开新话题，detail 看上一题的数据和来源，"
+          "summary 生成总结报告，slides 生成网页简报，ppt 生成 PPT）")
     memory = ShortMemory()
     log = ConversationLog()
+    last_full = None  # Full text of the previous answer, for the detail command / 上一题的完整内容，给 detail 指令用
 
     while True:
         question = input("\n你的问题：").strip()
@@ -38,6 +61,9 @@ def main():
             memory.clear()
             log.new_file()
             print("已清空记忆，开始新话题。")
+            continue
+        if question.lower() == "detail":
+            print(last_full or "还没有问过问题。")
             continue
         if question.lower() in ("summary", "slides", "ppt"):
             if log.path is None:
@@ -59,13 +85,17 @@ def main():
             continue
 
         try:
-            text, answer = run_agent(question, memory)
+            text, answer = ask(question, memory, verbose)
         except Exception as e:
             print(f"\n出错了：{e}")
             continue
 
-        print("\n----- 回答 -----")
-        print(text)
+        last_full = text
+        if verbose:
+            print("\n----- 回答 -----")
+            print(text)
+        else:
+            print(short_text(text, answer))
 
         # Save the full answer to logs/ (errors too, to help debugging later) / 完整答案存进 logs/（出错也记，方便回头查问题）
         log_path = log.add(question, answer, text)
@@ -73,7 +103,8 @@ def main():
         # answer is None on error; don't store it in memory so the error doesn't affect the next question / 出错时 answer 是 None，不记进记忆，免得错误信息干扰下一题
         if answer is not None:
             memory.add(question, answer)
-        print(f"\n（记忆：{len(memory)} 轮，{memory.total_chars()} 字｜记录：logs/{log_path.name}）")
+        if verbose:
+            print(f"\n（记忆：{len(memory)} 轮，{memory.total_chars()} 字｜记录：logs/{log_path.name}）")
 
 
 if __name__ == "__main__":
