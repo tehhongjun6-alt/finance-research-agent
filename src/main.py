@@ -7,6 +7,7 @@ from memory import ShortMemory
 from report import make_report
 from ppt import make_ppt
 from slides import make_slides
+from tracing import flush
 
 # Windows 终端默认不是 UTF-8，印 ✓ ⚠ 这类符号会报错；这里统一改成 UTF-8，就不用每次先设 PYTHONUTF8
 sys.stdout.reconfigure(encoding="utf-8")
@@ -75,4 +76,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        # Langfuse 在背景批次送数据，结束前一定要送完，否则最后一批会遗失
+        flush()

@@ -8,6 +8,7 @@ from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
 from tools import TOOLS, TOOL_FUNCTIONS
+from tracing import observe, update_span
 from validation import validate_args
 
 SYSTEM_PROMPT = (Path(__file__).parent / "prompts" / "system.md").read_text(encoding="utf-8")
@@ -36,7 +37,21 @@ def tool_message(tool_call, payload):
     }
 
 
+@observe(as_type="tool", capture_input=False, capture_output=False)
 def run_tool(tool_call):
+    """包一层：执行工具，再把名字、参数、结果、有没有出错记到 trace。"""
+    message, error = _run_tool(tool_call)
+    update_span(
+        name=tool_call["function"]["name"],
+        input=tool_call["function"]["arguments"],
+        output=message["content"],
+        level="WARNING" if error else "DEFAULT",
+        status_message=error,
+    )
+    return message, error
+
+
+def _run_tool(tool_call):
     """执行模型要求的一个工具。
 
     返回 (要发回给模型的消息, 错误信息)；成功时错误信息是 None。
@@ -74,6 +89,7 @@ def run_tool(tool_call):
     return tool_message(tool_call, result), None
 
 
+@observe(as_type="agent", name="run_agent")
 def run_agent(question, memory=None):
     """回答一个问题。
 

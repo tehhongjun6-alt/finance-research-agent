@@ -3,7 +3,11 @@
 用法（在项目根目录）：python tests\test_validation.py
 """
 import json
+import os
 import sys
+
+# 离线测试：关掉 Langfuse，不送任何 trace（.env 不会覆盖已经设好的环境变量）
+os.environ["LANGFUSE_TRACING_ENABLED"] = "false"
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")  # Windows 终端也能印 ✓ ⚠

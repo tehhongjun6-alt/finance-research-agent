@@ -2,8 +2,13 @@
 import requests
 
 from config import BASE_URL, API_KEY, MODEL
+from tracing import observe, update_generation
 
+# as_type="generation"：Langfuse 会当作模型调用，显示 model 和 token 用量
+# 不自动记录输入：tools 说明书每次都一样又很长，只记 messages
+@observe(as_type="generation", capture_input=False, capture_output=False)
 def call_model(messages, tools=None, response_format=None):
+    update_generation(input=messages, model=MODEL)
     body = {"model": MODEL, "messages": messages}
     if tools:
         body["tools"] = tools
@@ -20,8 +25,20 @@ def call_model(messages, tools=None, response_format=None):
         timeout=300,
     )
     if resp.status_code != 200:
+        update_generation(level="ERROR", status_message=f"HTTP {resp.status_code}")
         raise RuntimeError(f"模型调用失败 {resp.status_code}: {resp.text}")
-    return resp.json()
+
+    data = resp.json()
+    # 用 requests 调用，Langfuse 不会自己知道 token 用量，要手动交给它
+    usage = data.get("usage") or {}
+    update_generation(
+        output=data["choices"][0]["message"],
+        usage_details={
+            "input": usage.get("prompt_tokens", 0),
+            "output": usage.get("completion_tokens", 0),
+        },
+    )
+    return data
 
 if __name__ == "__main__":
     data = call_model([

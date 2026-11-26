@@ -5,6 +5,7 @@ from pathlib import Path
 
 from llm import call_model
 from tools import TOOLS, TOOL_FUNCTIONS
+from tracing import observe
 
 PLANNER_PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8")
 
@@ -63,6 +64,7 @@ def validate_plan(plan):
     return plan
 
 
+@observe(as_type="chain", name="planner")
 def make_plan(question, history_text=""):
     """history_text：短期记忆转成的文字（memory.to_text()），用来补完整"那利润呢？"这类追问。"""
     prompt = (
