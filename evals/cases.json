@@ -489,6 +489,29 @@
           ]
         }
       ]
+    },
+    {
+      "id": "gold_today_myr",
+      "category": "回归题",
+      "question": "2006 年 11 月 1 日和今天，一盎司黄金各值多少令吉？",
+      "why": "bug #13：历史和今天一起问时，agent 为了历史汇率去查 FRED 的 DEXMAUS，顺手把它最新一笔（落后约一周）当成今天的汇率。今天的汇率应该用 BNM 的 get_exchange_rate。今天的答案每天变，所以只检查工具",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "get_stock_price"
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_exchange_rate"
+        },
+        {
+          "type": "max_tool_calls",
+          "limit": 0,
+          "tools": [
+            "search_fred_series"
+          ]
+        }
+      ]
     }
   ]
 }
