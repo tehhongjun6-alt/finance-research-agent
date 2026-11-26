@@ -244,6 +244,22 @@ with tempfile.TemporaryDirectory() as d:
     assert report.make_report(empty.path, Path(d) / "reports") is None
     print("  ✓ 没有成功的问答就不生成报告")
 
+    # 6d. 打招呼、道谢、agent 反问 → 不算一题
+    chat = ConversationLog(Path(d) / "logs3")
+    chat.add("你好！", {"answer": "你好，我是金融研究助手", "data": [], "explanation": [], "limitations": []}, "显示")
+    chat.add("那利润呢？", "需要更多信息：请问是哪一家公司？", "显示")
+    chat.add("苹果的", full, "显示")
+    chat.add("谢谢~", "不客气", "显示")
+    kept = [r["question"] for r in report.load_log(chat.path)]
+    assert kept == ["苹果的"], kept
+    print("  ✓ 打招呼、道谢、agent 反问都跳过，只留正题")
+    assert not report.is_small_talk("你好，OPR 多少？")
+    print("  ✓ 打招呼后面接着问问题的，照样算一题")
+    only_hi = ConversationLog(Path(d) / "logs4")
+    only_hi.add("hi", "你好", "你好")
+    assert report.make_report(only_hi.path, Path(d) / "reports") is None
+    print("  ✓ 只打了招呼就不生成报告")
+
 print("\n=== 7. 网页简报 ===")
 import slides  # noqa: E402
 

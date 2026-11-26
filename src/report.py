@@ -8,6 +8,7 @@
     path = make_report("logs/2026-11-26_161153.jsonl")   # → reports/2026-11-26_161153_总结.md
 """
 import json
+import re
 from pathlib import Path
 
 from llm import call_model
@@ -29,14 +30,38 @@ POINTS_PROMPT = """你是金融研究助手。下面是用户和助手的一段�
 
 
 # ========== 1. 读记录 ==========
+# 打招呼、道谢这类话不算"一题"，报告、简报、PPT 都跳过
+SMALL_TALK = {
+    "你好", "您好", "嗨", "哈喽", "早安", "午安", "晚安", "早上好", "下午好", "晚上好",
+    "谢谢", "多谢", "感谢", "谢啦", "谢谢你", "好的", "好", "ok", "okay", "收到", "明白", "了解",
+    "再见", "拜拜", "hi", "hello", "hey", "thanks", "thank you", "bye",
+}
+CLARIFY_PREFIX = "需要更多信息"  # agent 反问用户时的开头（见 agent.py）
+
+
+def is_small_talk(question):
+    """去掉标点和空白后，整句只是打招呼或道谢。"""
+    q = re.sub(r"[\s\W_]+", " ", question.lower()).strip()
+    return q in SMALL_TALK
+
+
 def load_log(path):
-    """读 logs/ 里的 .jsonl，一行一轮；跳过出错（answer 是 None）的那几题。"""
+    """读 logs/ 里的 .jsonl，一行一轮。跳过：
+    - 出错的题（answer 是 None）
+    - 打招呼、道谢（"你好""谢谢"）
+    - agent 反问用户的题（"需要更多信息：请问是哪家公司？"），用户回答后的那一题才是正题
+    """
     records = []
     for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            r = json.loads(line)
-            if r.get("answer") is not None:
-                records.append(r)
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        a = r.get("answer")
+        if a is None or is_small_talk(r.get("question", "")):
+            continue
+        if isinstance(a, str) and a.startswith(CLARIFY_PREFIX):
+            continue
+        records.append(r)
     return records
 
 
