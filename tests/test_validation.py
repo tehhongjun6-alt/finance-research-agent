@@ -562,4 +562,78 @@ assert LEAK not in msg["content"]
 print("  ✓ 正常结果里如果出现 key 也会被遮掉")
 redact.SECRETS.remove(LEAK)
 
+
+# ========== 13. SEC 旧文件 ==========
+print("\n=== 13. SEC 旧文件 ===")
+from tools import sec as sec_mod  # noqa: E402
+
+
+def _block(rows):
+    """rows: [(form, filing_date), ...] 由新到旧 → SEC 的「一栏一栏」格式"""
+    return {
+        "form": [r[0] for r in rows],
+        "filingDate": [r[1] for r in rows],
+        "reportDate": [r[1] for r in rows],
+        "accessionNumber": [f"0000320193-{i:02d}-000001" for i in range(len(rows))],
+        "primaryDocument": ["doc.htm"] * len(rows),
+        "items": [""] * len(rows),
+    }
+
+
+# recent：2016-2025 每年一份 10-K，中间夹很多 Form 4；最旧到 2015-10-07
+_recent = []
+for y in range(2025, 2015, -1):
+    _recent += [("4", f"{y}-12-01"), ("10-K", f"{y}-11-01"), ("4", f"{y}-06-01")]
+_recent += [("10-K", "2015-10-28"), ("4", "2015-10-07")]  # 真实的苹果 2015 年报也在 recent 里
+# 旧文件：2015 年以前，每年一份 10-K，到 1994
+_older = [("10-K", f"{y}-11-01") for y in range(2014, 1993, -1)] + [("4", "1994-01-26")]
+
+_requested = []
+
+
+def _fake_sec(url):
+    _requested.append(url)
+    if url.endswith("CIK0000320193.json"):
+        return {"name": "Apple Inc.", "tickers": ["AAPL"], "fiscalYearEnd": "0926", "filings": {
+            "recent": _block(_recent),
+            "files": [{"name": "CIK0000320193-submissions-001.json",
+                       "filingFrom": "1994-01-26", "filingTo": "2015-10-05"}],
+        }}
+    if url.endswith("submissions-001.json"):
+        return _block(_older)
+    raise AssertionError(f"不该请求 {url}")
+
+
+sec_mod.sec_get = _fake_sec
+
+# 13a. 最近的文件：只读 recent，不碰旧文件
+_requested.clear()
+r = sec_mod.get_company_filings("320193", form_types=["10-K"], limit=3)
+assert [f["filing_date"][:4] for f in r["filings"]] == ["2025", "2024", "2023"]
+assert len(_requested) == 1, _requested
+assert r["coverage"]["more_available"] is True and "note" in r["coverage"]
+print("  ✓ 查最近的文件只发 1 次请求；还有更多时会明说")
+
+# 13b. 旧期间：自动去翻旧文件，2010-2015 应该有 6 份
+_requested.clear()
+r = sec_mod.get_company_filings("320193", form_types=["10-K"], limit=20,
+                                start_date="2010-01-01", end_date="2015-12-31")
+years = [f["filing_date"][:4] for f in r["filings"]]
+assert years == ["2015", "2014", "2013", "2012", "2011", "2010"], years
+assert len(_requested) == 2
+assert r["coverage"]["more_available"] is False
+print(f"  ✓ 2010-2015 年 10-K：找到 {len(years)} 份（recent 1 份 + 旧文件 5 份），由新到旧")
+
+# 13c. 期间整个在 recent 范围内：不碰旧文件
+_requested.clear()
+r = sec_mod.get_company_filings("320193", form_types=["10-K"], start_date="2020-01-01")
+assert len(r["filings"]) == 6 and len(_requested) == 1
+print("  ✓ 期间都在 recent 里时，不会多下载旧文件")
+
+# 13d. 比 EDGAR 还早：照实说明
+r = sec_mod.get_company_filings("320193", form_types=["10-K"], start_date="1985-01-01", end_date="1993-12-31")
+assert r["filings"] == []
+assert r["coverage"]["edgar_history_starts"] == "1994-01-26" and "1994-01-26" in r["coverage"]["note"]
+print("  ✓ 查 EDGAR 以前的年份：没有文件，并说明资料从 1994 年开始")
+
 print("\n全部通过 ✅")

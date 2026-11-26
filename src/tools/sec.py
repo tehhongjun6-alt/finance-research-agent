@@ -14,6 +14,7 @@ from config import SEC_USER_AGENT
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 CONCEPT_URL = "https://data.sec.gov/api/xbrl/companyconcept/CIK{cik}/us-gaap/{tag}.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
+SUBMISSIONS_FILE_URL = "https://data.sec.gov/submissions/{name}"  # 更旧的申报记录
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
 
 DEFAULT_FORMS = ["10-K", "10-Q", "8-K"]
@@ -134,42 +135,90 @@ def find_company(query, limit=5):
     ]
 
 
+def make_filing(block, i, cik):
+    """把 SEC「一栏一栏」格式里的第 i 笔，整理成一份文件的资料。"""
+    form = block["form"][i]
+    filing = {
+        "form": form,
+        "filing_date": block["filingDate"][i],
+        "report_date": block["reportDate"][i],
+        "url": ARCHIVE_URL.format(
+            cik=int(cik),
+            accession=block["accessionNumber"][i].replace("-", ""),
+            document=block["primaryDocument"][i],
+        ),
+    }
+    if form.startswith("8-K") and block["items"][i]:
+        codes = block["items"][i].split(",")
+        filing["events"] = [f"{c} {EIGHT_K_ITEMS.get(c, '')}".strip() for c in codes]
+    return filing
+
+
+def collect(block, cik, forms, start_date, end_date, limit, filings):
+    """从一个区块（由新到旧）挑出符合条件的文件，加进 filings。
+
+    返回为什么停下来：
+    "limit"：已经够数，而且后面至少还有一份符合条件的（所以真的"还有更多"）
+    "start"：已经比 start_date 旧了，后面只会更旧
+    None   ：这个区块看完了，更旧的要去下一个区块找
+    """
+    for i, form in enumerate(block["form"]):
+        if form not in forms:
+            continue  # 跳过 Form 4、424B2 这些杂讯
+        filed = block["filingDate"][i]
+        if end_date and filed > end_date:
+            continue  # 比结束日期新，跳过
+        if start_date and filed < start_date:
+            return "start"
+        if len(filings) >= limit:
+            return "limit"
+        filings.append(make_filing(block, i, cik))
+    return None
+
+
 def get_company_filings(cik, form_types=None, limit=10, start_date=None, end_date=None):
-    """start_date / end_date：只要这段期间提交的文件（按提交日期，包含当天）。"""
+    """start_date / end_date：只要这段期间提交的文件（按提交日期，包含当天）。
+
+    SEC 把申报记录分成好几块：recent 是最近约 1,000 笔，更旧的放在额外的文件里
+    （例如苹果的 recent 只到 2015 年 10 月）。recent 找不够时，才去翻旧文件。
+    """
     cik = to_cik(cik)
     forms = form_types or DEFAULT_FORMS
     data = sec_get(SUBMISSIONS_URL.format(cik=cik))
 
-    # SEC 的格式是「一栏一栏」的：每种资料一个列表，用同样的位置对应（最新的在前）
     recent = data["filings"]["recent"]
+    older_files = sorted(data["filings"].get("files", []), key=lambda f: f["filingTo"], reverse=True)
+
     filings = []
-    for i, form in enumerate(recent["form"]):
-        if form not in forms:
-            continue  # 跳过 Form 4、424B2 这些杂讯
+    stop = collect(recent, cik, forms, start_date, end_date, limit, filings)
+    searched_back_to = recent["filingDate"][-1] if recent["filingDate"] else None
 
-        filed = recent["filingDate"][i]
-        if end_date and filed > end_date:
-            continue  # 比结束日期新，跳过
-        if start_date and filed < start_date:
-            break  # 已经比开始日期旧了，后面只会更旧，不用再看
-
-        filing = {
-            "form": form,
-            "filing_date": recent["filingDate"][i],
-            "report_date": recent["reportDate"][i],
-            "url": ARCHIVE_URL.format(
-                cik=int(cik),
-                accession=recent["accessionNumber"][i].replace("-", ""),
-                document=recent["primaryDocument"][i],
-            ),
-        }
-        if form.startswith("8-K") and recent["items"][i]:
-            codes = recent["items"][i].split(",")
-            filing["events"] = [f"{c} {EIGHT_K_ITEMS.get(c, '')}".strip() for c in codes]
-
-        filings.append(filing)
-        if len(filings) >= limit:
+    # recent 看完了还不够（stop 是 None），就由新到旧翻旧文件
+    for f in older_files:
+        if stop is not None:
             break
+        if end_date and f["filingFrom"] > end_date:
+            continue  # 整个文件都比结束日期新，不用下载
+        block = sec_get(SUBMISSIONS_FILE_URL.format(name=f["name"]))
+        stop = collect(block, cik, forms, start_date, end_date, limit, filings)
+        searched_back_to = f["filingFrom"]
+
+    # 告诉模型资料涵盖到哪里，免得把不完整的结果当成完整的
+    all_dates = [d for d in [searched_back_to] + [f["filingFrom"] for f in older_files] if d]
+    coverage = {
+        "edgar_history_starts": min(all_dates) if all_dates else None,
+        "more_available": stop == "limit",
+    }
+    if stop == "limit":
+        coverage["note"] = (
+            f"符合条件的文件超过 {limit} 份，只列出最新的 {limit} 份；"
+            "要看更早的，请用 start_date / end_date 缩小期间再查"
+        )
+    elif start_date and coverage["edgar_history_starts"] and start_date < coverage["edgar_history_starts"]:
+        coverage["note"] = (
+            f"SEC 电子资料从 {coverage['edgar_history_starts']} 开始，更早的文件在 EDGAR 里查不到，"
+            "不代表公司那几年没有提交"
+        )
 
     return {
         "company": data["name"],
@@ -177,6 +226,7 @@ def get_company_filings(cik, form_types=None, limit=10, start_date=None, end_dat
         "tickers": data.get("tickers", []),
         "fiscal_year_end": data.get("fiscalYearEnd"),  # 例如 "0926" 代表财年在 9 月底结束
         "filings": filings,
+        "coverage": coverage,
     }
 
 
@@ -334,7 +384,9 @@ TOOLS = [
         "function": {
             "name": "get_company_filings",
             "description": (
-                "查美国上市公司最近向 SEC 提交的文件清单，返回文件类型、提交日期、报告期和原文连结。"
+                "查美国上市公司向 SEC 提交的文件清单，返回文件类型、提交日期、报告期和原文连结。"
+                "可以查到 SEC 电子化以来（约 1990 年代中期起）的全部文件，查旧文件请填 start_date / end_date。"
+                "注意 coverage：more_available 为 true 表示还有更多没列出；note 会说明资料的涵盖范围。"
                 "默认只返回 10-K（年报）、10-Q（季报）、8-K（重大事件）。"
                 "8-K 会附上事件类型，例如 2.02 公布财报业绩、5.02 高管变动。"
                 "这个工具只给文件清单，不包含财报数字，也不包含文件的文字内容；"
