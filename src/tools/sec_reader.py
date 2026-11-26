@@ -1,7 +1,5 @@
 """读取 SEC 文件的文字内容（第一版：只读主文件，不读附件）。
 
-还没有加进 tools/__init__.py，agent 暂时用不到；先单独测试，确认能用再接上。
-
 流程：
 1. 检查连结是不是 SEC 的文件（只允许 www.sec.gov/Archives/edgar/data/ 底下的）
 2. 下载网页（带上 SEC 要求的 User-Agent）
@@ -148,6 +146,7 @@ TOOLS = [
                 "url 必须是 get_company_filings 返回的原文连结。"
                 "目前只读主文件，不读附件（例如业绩新闻稿通常在附件 99.1，读不到）。"
                 "文件太长时只回传一部分，has_more 为 true 时可以用 next_offset 再读下一段。"
+                "只读跟问题有关的文件（例如问高管变动就只读 5.02），一个问题最多读 5 份。"
             ),
             "parameters": {
                 "type": "object",
