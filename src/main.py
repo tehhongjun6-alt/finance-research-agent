@@ -41,12 +41,10 @@ def main():
                 print("这个话题还没有问答，没有东西可以整理。")
                 continue
             if question.lower() == "summary":
-                print("
-[总结] 整理报告中...")
+                print("\n[总结] 整理报告中...")
                 out = make_report(log.path)
             else:
-                print("
-[简报] 制作网页简报中...")
+                print("\n[简报] 制作网页简报中...")
                 out = make_slides(log.path)
             if out is None:
                 print("这个话题没有成功的问答，没有东西可以整理。")

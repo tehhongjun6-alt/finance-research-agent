@@ -297,4 +297,41 @@ with tempfile.TemporaryDirectory() as d:
     assert "英伟达本月下跌" in page and "<polyline" not in page
     print("  ✓ 模型失败时改用各题结论，不放图表，简报照样生成")
 
+print("\n=== 8. #8：数据放 data，explanation 只放推论 ===")
+from answer import check_answer  # noqa: E402
+
+base = {"answer": "英伟达 11/20 大跌", "limitations": [],
+        "data": [{"item": "NVDA 收盘", "value": "125.53 美元", "date": "2026-11-20", "source": "Twelve Data", "url": ""},
+                 {"item": "NVDA 单日跌幅", "value": "-14.01%", "date": "2026-11-20", "source": "由收盘价计算", "url": ""}]}
+
+ok = dict(base, explanation=["11/20 收 125.53 美元、跌 -14.01%，可能和大盘同日下跌有关"])
+assert check_answer(ok) == [], check_answer(ok)
+print("  ✓ explanation 引用 data 里有的数字：合格")
+
+ok2 = dict(base, explanation=["2026 年 11 月有 3 份 8-K，成交量放大可能代表消息冲击"])
+assert check_answer(ok2) == [], check_answer(ok2)
+print("  ✓ 年份、件数这种整数不检查")
+
+ok3 = dict(base, explanation=["数字在附件 99.1 和 Item 2.02 里，需要读附件才能确认"])
+assert check_answer(ok3) == [], check_answer(ok3)
+print("  ✓ 附件 99.1、Item 2.02 这种编号不当成数据")
+
+bad = dict(base, explanation=["11/12 开盘跳空低开 13.1%，盘中最低 148.80"])
+errs = check_answer(bad)
+assert len(errs) == 1 and "13.1%" in errs[0] and "148.80" in errs[0], errs
+print("  ✓ explanation 出现 data 没有的数字 → 退回，并列出是哪几个数字")
+
+long_v = dict(base, explanation=[], data=base["data"] + [{
+    "item": "8-K Item 5.02", "value": "董事会接受黄仁勋辞去总裁、CEO 及董事职务，即时生效；任命 CFO 为临时 CEO，并任命新董事长",
+    "date": "2026-11-11", "source": "SEC", "url": ""}])
+errs = check_answer(long_v)
+assert len(errs) == 1 and "data[2].value 太长" in errs[0], errs
+print("  ✓ data.value 超过 40 字 → 退回")
+
+print("\n=== 9. 入口程序 ===")
+import py_compile  # noqa: E402
+for f in ["main.py", "report.py", "slides.py"]:
+    py_compile.compile(str(Path(__file__).resolve().parent.parent / "src" / f), doraise=True)
+print("  ✓ main.py、report.py、slides.py 都能编译（没有语法错误）")
+
 print("\n全部通过 ✅")

@@ -10,6 +10,7 @@
 3. render_answer(obj)   整理成人看的文字（解释那一区标"未核实"）
 """
 import json
+import re
 
 # ========== 答案格式 ==========
 # 放进 system prompt 给模型看的说明（之后在 agent / system.md 里使用）
@@ -23,8 +24,10 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
   "limitations": ["数据的限制，例如日期、没查到的部分"]
 }
 规则：
-- data 里只能放工具返回的数字，不能凭记忆。
-- 凭知识补充的背景说明，一律放在 explanation。"""
+- data 里只能放工具返回的数字，不能凭记忆。由工具数字算出来的（涨跌幅、差额）也放进 data，source 写"由 XX 计算"。
+- data 的 value 只放数值和单位，例如 "125.53 美元"、"-14.01%"，不超过 40 个字；说明写在 item。
+- 文件里的事件也算数据：item 写文件和事件，例如 "8-K Item 5.02 CEO 辞任"，value 写最短的结果，例如 "辞任，即时生效"。
+- explanation 只放推论和一般知识，不能出现 data 里没有的数字；要引用数字，先把它放进 data。"""
 
 # 顶层栏位 → 应该是什么类型
 TOP_FIELDS = {
@@ -33,6 +36,14 @@ TOP_FIELDS = {
     "explanation": list,
     "limitations": list,
 }
+
+MAX_VALUE_CHARS = 40  # data.value 只放数值和单位，太长代表模型把描述塞进来了
+
+# explanation 里要检查的数字：有小数点的、或带 % 的（例如 125.53、-14%）；
+# 年份、日期、"3 份文件"这种整数不检查
+NUMBER_RE = re.compile(r"\d[\d,]*\.\d+%?|\d+%")
+
+LABEL_BEFORE_RE = re.compile(r"(附件|Item|Exhibit|EX-)\s*$", re.IGNORECASE)
 
 # data 里每一笔必须有的栏位（url 可以是空字符串）
 DATA_FIELDS = ["item", "value", "date", "source", "url"]
@@ -91,6 +102,33 @@ def check_answer(obj):
             for field in ["item", "value", "date", "source"]:
                 if isinstance(row.get(field), str) and not row[field].strip():
                     errors.append(f"data[{i}].{field} 不能是空的")
+
+    # data.value 不能太长
+    if isinstance(obj.get("data"), list):
+        for i, row in enumerate(obj["data"]):
+            v = row.get("value") if isinstance(row, dict) else None
+            if isinstance(v, str) and len(v) > MAX_VALUE_CHARS:
+                errors.append(f"data[{i}].value 太长（{len(v)} 字）：value 只放数值和单位，说明写在 item")
+
+    # explanation 里的数字必须先出现在 data（#8：工具查到的事实不能只放在"未核实"区）
+    if isinstance(obj.get("data"), list) and isinstance(obj.get("explanation"), list):
+        data_text = " ".join(
+            f"{r.get('item', '')} {r.get('value', '')} {r.get('date', '')}"
+            for r in obj["data"] if isinstance(r, dict)
+        ).replace(",", "")
+        for i, item in enumerate(obj["explanation"]):
+            if not isinstance(item, str):
+                continue
+            missing = []
+            for m in NUMBER_RE.finditer(item):
+                n = m.group()
+                if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1"、"Item 5.02" 是编号，不是数据
+                    continue
+                if n.replace(",", "") not in data_text:
+                    missing.append(n)
+            if missing:
+                errors.append(f"explanation[{i}] 里的数字 {missing} 不在 data 里："
+                              "工具查到或算出来的数字要先放进 data，不确定的就删掉")
 
     # explanation、limitations 里每一项都要是文字
     for field in ["explanation", "limitations"]:
