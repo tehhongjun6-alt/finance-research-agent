@@ -11,6 +11,8 @@ from config import TWELVE_DATA_API_KEY
 from tools.downsample import downsample
 
 TD_URL = "https://api.twelvedata.com/time_series"
+TD_MAX_ROWS = 5000  # Twelve Data 一次最多给 5,000 笔，超过时只给最新的 5,000 笔
+MAX_CHUNKS = 4      # 最多分几次拿：4 × 5,000 个交易日约 80 年，也避免用光免费额度
 
 
 def td_get(params):
@@ -56,6 +58,39 @@ def merge_candles(rows):
     }
 
 
+def fetch_in_chunks(params, start_date):
+    """期间超过 5,000 个交易日时分段拿。
+
+    Twelve Data 超过上限时只给最新的 5,000 笔，所以由新往旧拿：
+    下一段的 end_date 设成上一段最早的那天（end_date 不包含当天，刚好接上不重叠）。
+    返回 (第一段的完整回复, 由旧到新的全部数据, 有没有拿到 start_date)。
+    """
+    first_data = None
+    values = []
+    end_date = params.get("end_date")
+    for _ in range(MAX_CHUNKS):
+        chunk_params = {**params}
+        if end_date:
+            chunk_params["end_date"] = end_date
+        try:
+            data = td_get(chunk_params)
+        except RuntimeError:
+            if first_data is None:
+                raise  # 第一段就失败，是真的出错
+            break  # 后面的段失败，通常是更早没有资料了，用已经拿到的
+        first_data = first_data or data
+        chunk = data.get("values") or []
+        chunk.sort(key=lambda r: r["datetime"])
+        values = chunk + values
+        if len(chunk) < TD_MAX_ROWS or not chunk:
+            return first_data, values, True  # 这段没满，代表已经拿到最早的了
+        earliest = chunk[0]["datetime"][:10]
+        if earliest <= start_date:
+            return first_data, values, True
+        end_date = earliest
+    return first_data, values, False
+
+
 def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
     """查一只美股（或黄金、白银）的股价。
 
@@ -72,12 +107,16 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
             # 所以多加一天，让"到 11-25"真的包含 11-25
             next_day = date.fromisoformat(end_date) + timedelta(days=1)
             params["end_date"] = next_day.isoformat()
-        params["outputsize"] = 5000  # 给了日期就整段拿回来
+        params["outputsize"] = TD_MAX_ROWS
     else:
         params["outputsize"] = limit
 
-    data = td_get(params)
-    values = data.get("values") or []
+    if start_date:
+        data, values, complete = fetch_in_chunks(params, start_date)
+    else:
+        data = td_get(params)
+        values = data.get("values") or []
+        complete = True
     if not values:
         raise RuntimeError(f"{ticker} 在这段期间没有股价资料")
 
@@ -105,6 +144,11 @@ def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
     # summary 已经用完整的每日数据算好了，这里才降频，所以涨跌幅、最高最低不会失真
     sampled, frequency = downsample(prices, merge=merge_candles)
     notes = ["期间如有拆股或分红，长期比较时价格可能需要调整"]
+    if not complete:
+        notes.insert(0, (
+            f"期间太长，最早只拿到 {first['date']}（要求从 {start_date} 开始）；"
+            "summary 的起点和涨跌幅是从这一天算的"
+        ))
     if frequency:
         notes.insert(0, (
             f"期间共 {len(prices)} 个交易日，prices 已降频为{frequency}一根"

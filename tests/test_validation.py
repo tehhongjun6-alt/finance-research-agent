@@ -683,4 +683,53 @@ r = sec_mod.get_company_financials("320193", "revenue", limit=20)
 assert r["xbrl_tags"] == [_NEW] and "tags_note" not in r
 print("  ✓ 旧名称没有贡献任何一期时，不会误报换过名称")
 
+
+# ========== 15. 股价超过 5,000 笔分段拿 ==========
+print("\n=== 15. 股价分段拿 ===")
+import tools.stocks as stocks_mod  # noqa: E402
+
+_gold_days = []
+_d = _date(2006, 11, 1)
+while _d <= _date(2026, 11, 26):
+    if _d.weekday() < 5:
+        _gold_days.append(_d.isoformat())
+    _d += _td(days=1)
+assert len(_gold_days) > 5000
+_td_calls = []
+
+
+def _fake_twelve(params):
+    """和真的 Twelve Data 一样：end_date 不包含当天；超过 5,000 笔只给最新的 5,000 笔"""
+    _td_calls.append(params.get("end_date"))
+    days = [d for d in _gold_days
+            if d >= params.get("start_date", "0000") and d < params.get("end_date", "9999")]
+    days = days[-stocks_mod.TD_MAX_ROWS:]
+    if not days:
+        raise RuntimeError("No data is available on the specified dates")
+    return {"meta": {"exchange": "TEST", "currency": "USD"},
+            "values": [{"datetime": d, "open": "1", "high": "2", "low": "0.5", "close": "1.5", "volume": "0"}
+                       for d in days]}
+
+
+stocks_mod.td_get = _fake_twelve
+r = stocks_mod.get_stock_price("XAU/USD", start_date="2006-11-01", end_date="2026-11-26")
+assert r["summary"]["start_date"] == "2006-11-01", r["summary"]["start_date"]
+assert r["summary"]["trading_days"] == len(_gold_days)  # 一天都没少、也没重复
+assert len(_td_calls) == 2
+assert not any("最早只拿到" in n for n in r["notes"])
+print(f"  ✓ 20 年 {len(_gold_days):,} 个交易日：分 2 次拿齐，起点正确，没有重复")
+
+_td_calls.clear()
+r = stocks_mod.get_stock_price("XAU/USD", start_date="2020-01-01", end_date="2026-11-26")
+assert len(_td_calls) == 1 and r["summary"]["start_date"] == "2020-01-01"
+print("  ✓ 5,000 笔以内只请求 1 次")
+
+stocks_mod.MAX_CHUNKS = 1
+r = stocks_mod.get_stock_price("XAU/USD", start_date="2006-11-01", end_date="2026-11-26")
+assert r["summary"]["start_date"] > "2006-11-01"
+gap_note = [n for n in r["notes"] if "最早只拿到" in n]
+assert gap_note and "2006-11-01" in gap_note[0], r["notes"]
+stocks_mod.MAX_CHUNKS = 4
+print("  ✓ 超过分段上限时，会明说最早只拿到哪一天")
+
 print("\n全部通过 ✅")
