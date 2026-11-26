@@ -134,17 +134,24 @@ def find_company(query, limit=5):
     ]
 
 
-def get_company_filings(cik, form_types=None, limit=10):
+def get_company_filings(cik, form_types=None, limit=10, start_date=None, end_date=None):
+    """start_date / end_date：只要这段期间提交的文件（按提交日期，包含当天）。"""
     cik = to_cik(cik)
     forms = form_types or DEFAULT_FORMS
     data = sec_get(SUBMISSIONS_URL.format(cik=cik))
 
-    # SEC 的格式是「一栏一栏」的：每种资料一个列表，用同样的位置对应
+    # SEC 的格式是「一栏一栏」的：每种资料一个列表，用同样的位置对应（最新的在前）
     recent = data["filings"]["recent"]
     filings = []
     for i, form in enumerate(recent["form"]):
         if form not in forms:
             continue  # 跳过 Form 4、424B2 这些杂讯
+
+        filed = recent["filingDate"][i]
+        if end_date and filed > end_date:
+            continue  # 比结束日期新，跳过
+        if start_date and filed < start_date:
+            break  # 已经比开始日期旧了，后面只会更旧，不用再看
 
         filing = {
             "form": form,
@@ -332,6 +339,9 @@ TOOLS = [
                 "8-K 会附上事件类型，例如 2.02 公布财报业绩、5.02 高管变动。"
                 "这个工具只给文件清单，不包含财报数字，也不包含文件的文字内容；"
                 "要知道文件里写了什么（例如 5.02 是哪位高管变动），把连结交给 read_filing 读取。"
+                "只查需要的范围：问某段时间（例如\"这个月\"）就用 start_date / end_date；"
+                "只关心某类文件就填 form_types，不确定就不要填（默认 10-K、10-Q、8-K）；"
+                "4（内部人交易）数量很多，只有用户问到内部人买卖时才加。没有特别需要时用默认的 10 份就够了。"
             ),
             "parameters": {
                 "type": "object",
@@ -355,7 +365,17 @@ TOOLS = [
                         "type": "integer",
                         "description": "最多返回几份文件，默认 10，最新的在前",
                         "minimum": 1,
-                        "maximum": 40,
+                        "maximum": 20,
+                    },
+                    "start_date": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "只要这天（含）之后提交的文件，YYYY-MM-DD",
+                    },
+                    "end_date": {
+                        "type": "string",
+                        "format": "date",
+                        "description": "只要这天（含）之前提交的文件，YYYY-MM-DD",
                     },
                 },
                 "required": ["cik"],
