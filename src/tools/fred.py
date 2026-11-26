@@ -194,7 +194,8 @@ TOOLS = [
             "description": (
                 "查询美国联邦储备经济数据库 (FRED) 的时间序列数据。\n"
                 "先从下面的常用清单找 series_id；清单里没有，才用 search_fred_series 搜索，不要凭记忆猜 ID。\n"
-                "标明「指数」的数据，原始值不是百分比；问增长率或通胀率时要用 units=pc1。\n\n"
+                "标明「指数」的数据，原始值不是百分比；问增长率或通胀率时要用 units=pc1。\n"
+                "FRED 没有金价、银价和个股股价；这些用 get_stock_price（黄金 XAU/USD）。\n\n"
                 "常用清单：\n" + common_series_text()
             ),
             "parameters": {
@@ -237,6 +238,7 @@ TOOLS = [
             "description": (
                 "用英文关键词搜索 FRED，找出 series_id。只有在 get_fred_series 的常用清单里找不到时才用。"
                 "结果按使用人数排序，通常第一个最权威；留意 frequency（频率）和 seasonal_adjustment（是否季节调整）。"
+                "注意：FRED 没有金价、银价和个股股价，不要在这里搜；黄金用 get_stock_price 的 XAU/USD，白银用 XAG/USD。"
             ),
             "parameters": {
                 "type": "object",
