@@ -201,4 +201,100 @@ with tempfile.TemporaryDirectory() as d:
     assert p2 != p1
     print("  ✓ new 之后写进新的文件")
 
+print("\n=== 6. 对话总结报告 ===")
+import report  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    log = ConversationLog(Path(d) / "logs")
+    log.add("英伟达怎么了？", full, "显示")
+    log.add("出错的一题", None, "⛔")
+    log.add("那利润呢？", "请问是哪一家公司？", "请问是哪一家公司？")
+    second = dict(full, data=[full["data"][0],  # 重复的数据，报告里只出现一次
+                              {"item": "NVDA 收盘", "value": "165.05", "date": "2026-11-23",
+                               "source": "Twelve Data", "url": ""}])
+    log.add("那 23 号呢？", second, "显示")
+
+    # 6a. 模型正常给重点
+    report.call_model = lambda *a, **k: final_reply(json.dumps(
+        {"title": "英伟达 11 月", "points": ["11/20 收 125.53"]}, ensure_ascii=False))
+    out = report.make_report(log.path, Path(d) / "reports")
+    md = out.read_text(encoding="utf-8")
+    assert out.name.endswith("_总结.md")
+    assert md.startswith("# 英伟达 11 月") and "- 11/20 收 125.53" in md
+    print("  ✓ 模型写的重点放进报告")
+    assert "共 3 题" in md and "出错的一题" not in md
+    print("  ✓ 出错的那题不放进报告")
+    assert md.count("| NVDA 收盘 | 125.53 |") == 1 and "| 165.05 |" in md
+    print("  ✓ 数据表由程序整理，重复的只出现一次")
+    assert md.count("https://example.com/very/long/url") == 1
+    assert "只跟当题有关的限制" in md and "没核实的推论" not in md
+    print("  ✓ 连结、限制都在；explanation 不进报告")
+
+    # 6b. 模型坏掉 → 用每题的结论当重点，报告照样生成
+    def broken(*a, **k):
+        raise RuntimeError("502")
+    report.call_model = broken
+    md = report.make_report(log.path, Path(d) / "reports").read_text(encoding="utf-8")
+    assert "## 重点（各题结论）" in md and "- 英伟达本月下跌" in md
+    print("  ✓ 模型失败时改用各题结论，报告照样生成")
+
+    # 6c. 只有出错的题 → 不生成
+    empty = ConversationLog(Path(d) / "logs2")
+    empty.add("出错", None, "⛔")
+    assert report.make_report(empty.path, Path(d) / "reports") is None
+    print("  ✓ 没有成功的问答就不生成报告")
+
+print("\n=== 7. 网页简报 ===")
+import slides  # noqa: E402
+
+data7 = [{"item": "NVDA 收盘", "value": "125.53 美元", "date": "2026-11-20", "source": "Twelve Data", "url": ""}]
+plan = slides.check_plan({
+    "title": "英伟达", "points": ["重点"],
+    "highlights": [{"label": "最低收盘", "value": "125.53"},       # 数据里有 → 留
+                   {"label": "编的数字", "value": "999.99"}],     # 数据里没有 → 拿掉
+    "chart": {"ticker": "NVDA", "start_date": "2026-11-02", "end_date": "2026-11-25"},
+    "events": [{"date": "2026-11-20", "label": "大跌"},           # 出现过 → 留
+               {"date": "2026-01-01", "label": "编的事件"}],      # 没出现过 → 拿掉
+}, data7)
+assert [h["value"] for h in plan["highlights"]] == ["125.53"], plan
+print("  ✓ 数字卡：数据里找不到的数字会被拿掉")
+assert [e["label"] for e in plan["events"]] == ["大跌"], plan
+print("  ✓ 事件：没出现过的日期会被拿掉")
+assert plan["chart"]["ticker"] == "NVDA"
+bad = slides.check_plan({"title": "x", "points": ["y"],
+                         "chart": {"ticker": "NVDA", "start_date": "2026/11/02", "end_date": "2026-11-25"}}, data7)
+assert bad["chart"] is None
+print("  ✓ 图表参数用 4a 的 validate_args 检查，日期格式错就不画")
+
+fake_prices = {"ticker": "NVDA", "currency": "USD", "prices": [
+    {"date": "2026-11-18", "close": 150.96}, {"date": "2026-11-19", "close": 145.98},
+    {"date": "2026-11-20", "close": 125.53}, {"date": "2026-11-23", "close": 165.05}],
+    "summary": {"start_date": "2026-11-18", "start_close": 150.96, "end_date": "2026-11-23",
+                "end_close": 165.05, "change_pct": 9.33}}
+svg = slides.chart_svg(fake_prices, [{"date": "2026-11-20", "label": "大跌"}])
+assert "-14.0%" in svg and "+31.5%" in svg and "大跌" in svg
+print("  ✓ 图表自动标出单日涨跌超过 10% 的日子")
+
+with tempfile.TemporaryDirectory() as d:
+    log = ConversationLog(Path(d) / "logs")
+    log.add("<script>alert(1)</script>", dict(full, data=data7), "显示")
+    slides.call_model = lambda *a, **k: final_reply(json.dumps({
+        "title": "英伟达", "points": ["11/20 收 125.53"],
+        "highlights": [{"label": "最低收盘", "value": "125.53"}],
+        "chart": {"ticker": "NVDA", "start_date": "2026-11-18", "end_date": "2026-11-23"},
+        "events": []}, ensure_ascii=False))
+    slides.get_stock_price = lambda *a, **k: fake_prices  # 不上网
+    out = slides.make_slides(log.path, Path(d) / "reports")
+    page = out.read_text(encoding="utf-8")
+    assert out.name.endswith("_简报.html")
+    assert 'data-to="125.53"' in page and "<polyline" in page
+    print("  ✓ 生成 HTML：数字卡会跳动、有股价图")
+    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
+    print("  ✓ 问题里的 HTML 会被转义，不会被当成代码执行")
+
+    slides.call_model = broken
+    page = slides.make_slides(log.path, Path(d) / "reports").read_text(encoding="utf-8")
+    assert "英伟达本月下跌" in page and "<polyline" not in page
+    print("  ✓ 模型失败时改用各题结论，不放图表，简报照样生成")
+
 print("\n全部通过 ✅")

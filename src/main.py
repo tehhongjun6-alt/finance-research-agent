@@ -4,6 +4,8 @@ import sys
 from agent import run_agent
 from log import ConversationLog
 from memory import ShortMemory
+from report import make_report
+from slides import make_slides
 
 # Windows 终端默认不是 UTF-8，印 ✓ ⚠ 这类符号会报错；这里统一改成 UTF-8，就不用每次先设 PYTHONUTF8
 sys.stdout.reconfigure(encoding="utf-8")
@@ -19,7 +21,7 @@ def main():
         return
 
     # 用法 2：python main.py  → 进入对话模式，可以一直问，会记得最近几轮
-    print("金融研究 Agent（输入 exit 退出，输入 new 开新话题）")
+    print("金融研究 Agent（输入 exit 退出，new 开新话题，summary 生成总结报告，slides 生成网页简报）")
     memory = ShortMemory()
     log = ConversationLog()
 
@@ -33,6 +35,23 @@ def main():
             memory.clear()
             log.new_file()
             print("已清空记忆，开始新话题。")
+            continue
+        if question.lower() in ("summary", "slides"):
+            if log.path is None:
+                print("这个话题还没有问答，没有东西可以整理。")
+                continue
+            if question.lower() == "summary":
+                print("
+[总结] 整理报告中...")
+                out = make_report(log.path)
+            else:
+                print("
+[简报] 制作网页简报中...")
+                out = make_slides(log.path)
+            if out is None:
+                print("这个话题没有成功的问答，没有东西可以整理。")
+            else:
+                print(f"已生成：reports/{out.name}")
             continue
 
         try:
