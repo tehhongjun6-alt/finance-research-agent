@@ -17,7 +17,11 @@ def td_get(params):
     if not TWELVE_DATA_API_KEY:
         raise RuntimeError("没有设置 TWELVE_DATA_API_KEY，查不了个股股价")
     params = {**params, "apikey": TWELVE_DATA_API_KEY}
-    resp = requests.get(TD_URL, params=params, timeout=30)
+    try:
+        resp = requests.get(TD_URL, params=params, timeout=30)
+    except requests.RequestException as e:
+        # 网络错误的信息会带完整网址（含 apikey），只留错误类型，并切断错误链
+        raise RuntimeError(f"连不上 Twelve Data（{type(e).__name__}），请检查网络后再试") from None
     # 不用 raise_for_status：它的错误信息会带出完整网址，等于把 key 印出来
     if resp.status_code == 401:
         raise RuntimeError("Twelve Data 的 key 无效，或这个股票不在你的方案范围内")

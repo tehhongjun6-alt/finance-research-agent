@@ -503,4 +503,63 @@ except ValueError:
     pass
 print("  ✓ 直接调用时要求超过一页上限会报错")
 
+
+# ========== 12. key 不外泄 ==========
+print("\n=== 12. key 不外泄 ===")
+import contextlib  # noqa: E402
+import importlib  # noqa: E402
+import io  # noqa: E402
+
+import redact  # noqa: E402
+import tools.fred  # noqa: E402
+import tools.stocks  # noqa: E402
+
+# 第 11 部分把 fred_get / td_get 换成了假的，这里重新载入真的版本
+real_fred = importlib.reload(tools.fred)
+real_stocks = importlib.reload(tools.stocks)
+
+# 12a. 第 1 层：真的触发网络错误（.invalid 网域一定连不上，不用上网也能测）
+FAKE_KEY = "TESTKEY_should_never_leak_123"
+real_fred.FRED_API_KEY = FAKE_KEY
+real_fred.FRED_BASE = "https://api.stlouisfed.invalid/fred"
+try:
+    real_fred.fred_get("/series", {"series_id": "DGS10"})
+    raise AssertionError("应该连不上")
+except RuntimeError as e:
+    assert FAKE_KEY not in str(e) and "连不上 FRED" in str(e), str(e)
+    assert e.__cause__ is None and e.__suppress_context__  # 原本带网址的错误不会被附带出去
+print("  ✓ FRED 连不上时，错误信息不带 key")
+
+real_stocks.TWELVE_DATA_API_KEY = FAKE_KEY
+real_stocks.TD_URL = "https://api.twelvedata.invalid/time_series"
+try:
+    real_stocks.td_get({"symbol": "AAPL"})
+    raise AssertionError("应该连不上")
+except RuntimeError as e:
+    assert FAKE_KEY not in str(e) and "连不上 Twelve Data" in str(e), str(e)
+print("  ✓ Twelve Data 连不上时，错误信息不带 key")
+
+# 12b. 第 2 层：就算某个工具把 key 写进错误信息，交给模型和印出来之前也会被遮掉
+LEAK = "LEAKKEY_from_some_future_tool_999"
+redact.SECRETS.append(LEAK)
+
+
+def _leaky_tool():
+    raise RuntimeError(f"Max retries exceeded with url: /api?apikey={LEAK}")
+
+
+agent.TOOL_FUNCTIONS["get_opr"] = _leaky_tool
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    msg, error = agent.run_tool({"id": "t", "function": {"name": "get_opr", "arguments": "{}"}})
+assert LEAK not in msg["content"] and "***" in msg["content"]
+assert LEAK not in error
+assert LEAK not in out.getvalue()
+print("  ✓ 工具错误里的 key：交给模型、返回、印到终端都已遮掉")
+
+msg = agent.tool_message({"id": "t", "function": {"name": "x"}}, {"note": f"key={LEAK}"})
+assert LEAK not in msg["content"]
+print("  ✓ 正常结果里如果出现 key 也会被遮掉")
+redact.SECRETS.remove(LEAK)
+
 print("\n全部通过 ✅")

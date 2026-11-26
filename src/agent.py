@@ -8,6 +8,7 @@ from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
 from tools import TOOLS, TOOL_FUNCTIONS
+from redact import redact
 from tracing import observe, update_span
 from validation import validate_args
 
@@ -33,7 +34,8 @@ def build_system_prompt():
 
 
 def tool_message(tool_call, payload):
-    content = json.dumps(payload, ensure_ascii=False)
+    # 出口保险：交给模型的任何内容（结果或错误），先遮掉 key
+    content = redact(json.dumps(payload, ensure_ascii=False))
 
     # 输出上限（最后一道保险）：工具自己应该控制大小，万一忘了，这里统一截断。
     # 工具结果会留在对话里、每一轮重送，太大会让每次模型调用都变慢变贵。
@@ -102,8 +104,9 @@ def _run_tool(tool_call):
     try:
         result = TOOL_FUNCTIONS[name](**args)
     except Exception as e:
-        print(f"  ✗ {name}({args}) 出错: {e}")
-        return tool_message(tool_call, {"error": str(e)}), str(e)
+        error = redact(str(e))  # 错误信息可能带着网址里的 key，印出来之前先遮掉
+        print(f"  ✗ {name}({args}) 出错: {error}")
+        return tool_message(tool_call, {"error": error}), error
 
     print(f"  ✓ {name}({args})")
     return tool_message(tool_call, result), None
@@ -122,7 +125,7 @@ def run_agent(question, memory=None):
         plan = make_plan(question, memory.to_text() if memory else "")
     except Exception as e:
         # 规划失败不致命，跳过规划直接执行
-        print(f"  ⚠ 规划调用失败，跳过规划: {e}")
+        print(f"  ⚠ 规划调用失败，跳过规划: {redact(str(e))}")
         plan = None
 
     if plan:
@@ -156,7 +159,7 @@ def run_agent(question, memory=None):
         try:
             data = call_model(messages, TOOLS)
         except Exception as e:
-            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{e}", None
+            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{redact(str(e))}", None
 
         choice = data["choices"][0]
         message = choice["message"]

@@ -73,7 +73,11 @@ def fred_get(path, params):
     if not FRED_API_KEY:
         raise RuntimeError("没有设置 FRED_API_KEY，暂时无法查询 FRED 数据")
     params = {**params, "api_key": FRED_API_KEY, "file_type": "json"}
-    resp = requests.get(f"{FRED_BASE}{path}", params=params, timeout=20)
+    try:
+        resp = requests.get(f"{FRED_BASE}{path}", params=params, timeout=20)
+    except requests.RequestException as e:
+        # 网络错误的信息会带完整网址（含 api_key），只留错误类型，并切断错误链
+        raise RuntimeError(f"连不上 FRED（{type(e).__name__}），请检查网络后再试") from None
     # 不用 raise_for_status()：它的错误信息带完整 URL，会把 api_key 泄露给模型
     if resp.status_code != 200:
         raise RuntimeError(f"FRED 返回 {resp.status_code}: {resp.text[:300]}")

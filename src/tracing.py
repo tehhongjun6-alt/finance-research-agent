@@ -9,27 +9,17 @@ import os
 
 import config  # noqa: F401  先 import，确保 .env 已经读进来
 
-# 送到 Langfuse 之前要遮掉的值：所有 key，和带邮箱的 SEC User-Agent
-_SECRETS = [
-    v for v in (
-        config.API_KEY,
-        config.FRED_API_KEY,
-        config.TWELVE_DATA_API_KEY,
-        config.SEC_USER_AGENT,
-    ) if v
-]
+from redact import SECRETS as _SECRETS, has_secret, redact
 
 
 def _mask(*, data, **kwargs):
-    """把数据里出现的任何秘密值换成 ***。"""
+    """送到 Langfuse 之前，把数据里出现的任何秘密值换成 ***。"""
     if not _SECRETS:
         return data
     text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str)
-    if not any(s in text for s in _SECRETS):
+    if not has_secret(text):
         return data  # 没有秘密，原样送出，保留原本的结构
-    for s in _SECRETS:
-        text = text.replace(s, "***")
-    return text
+    return redact(text)
 
 
 ENABLED = (
