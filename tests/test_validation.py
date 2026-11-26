@@ -330,8 +330,49 @@ print("  ✓ data.value 超过 40 字 → 退回")
 
 print("\n=== 9. 入口程序 ===")
 import py_compile  # noqa: E402
-for f in ["main.py", "report.py", "slides.py"]:
+for f in ["main.py", "report.py", "slides.py", "ppt.py"]:
     py_compile.compile(str(Path(__file__).resolve().parent.parent / "src" / f), doraise=True)
-print("  ✓ main.py、report.py、slides.py 都能编译（没有语法错误）")
+print("  ✓ main.py、report.py、slides.py、ppt.py 都能编译（没有语法错误）")
+
+print("\n=== 10. PPT 版 ===")
+import ppt  # noqa: E402
+from lxml import etree  # noqa: E402
+from pptx import Presentation  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    log = ConversationLog(Path(d) / "logs")
+    log.add("英伟达怎么了？", dict(full, data=data7), "显示")
+    # 不调用模型、不上网：骨架和股价都用假的
+    ppt.make_plan = lambda records, data: ({
+        "title": "英伟达", "points": ["11/20 收 125.53"],
+        "highlights": [{"label": "最低收盘", "value": "125.53"}],
+        "chart": {"ticker": "NVDA", "start_date": "2026-11-18", "end_date": "2026-11-23"},
+        "events": [{"date": "2026-11-20", "label": "大跌"}]}, True)
+    ppt.fetch_prices = lambda chart: fake_prices
+    out = ppt.make_ppt(log.path, Path(d) / "reports")
+    assert out.name.endswith("_简报.pptx")
+    deck = Presentation(out)
+    # 封面、数字卡、重点、时间轴、股价图、第 1 题、数据、备注
+    assert len(deck.slides) == 8, len(deck.slides)
+    print("  ✓ 生成 .pptx，页数正确（8 页）")
+
+    texts = " ".join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+    assert "125.53" in texts and "英伟达怎么了？" in texts and "大跌" in texts
+    print("  ✓ 标题、数字卡、问题、事件都在投影片里")
+
+    charts = [sh for sl in deck.slides for sh in sl.shapes if sh.has_chart]
+    assert len(charts) == 1
+    assert list(charts[0].chart.plots[0].series[0].values) == [150.96, 145.98, 125.53, 165.05]
+    print("  ✓ 股价图是 PPT 原生图表，数字和工具给的一样")
+
+    assert all("p159:morph" in etree.tostring(sl._element, encoding="unicode") for sl in deck.slides)
+    names = [sh.name for sh in deck.slides[1].shapes]
+    assert "!!circle0" in names and "!!title" in names
+    print("  ✓ 每页都有 Morph 切换；圆圈和标题用固定名字，翻页时会滑动")
+
+    log2 = ConversationLog(Path(d) / "logs2")
+    log2.add("出错", None, "⛔")
+    assert ppt.make_ppt(log2.path, Path(d) / "reports") is None
+    print("  ✓ 没有成功的问答就不生成")
 
 print("\n全部通过 ✅")
