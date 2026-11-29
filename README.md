@@ -10,18 +10,30 @@
 
 ### About the project
 
-Finance Research Agent is an AI assistant for finance research. You ask a question in plain language, and it finds the answer in official data sources instead of relying on the model's memory. Every number in the answer comes with its date and source.
-
-It connects to four data sources:
-
-| Source | Data |
-|---|---|
-| **FRED** | US interest rates, Treasury yields, inflation, unemployment |
-| **Bank Negara Malaysia** | Malaysia OPR history, ringgit exchange rates |
-| **SEC EDGAR** | US company filings and financials: revenue, profit, EPS, assets |
-| **Twelve Data** | Daily stock prices, gold and silver |
+Finance Research Agent is an AI assistant for finance research. You ask a question in plain language, and it finds the answer in official data sources instead of relying on the model's memory. Every number is recorded with its date and source (type `detail` to see them).
 
 Answers and generated files are in Chinese, for Chinese-speaking users in Malaysia.
+
+### APIs used
+
+The agent connects to one LLM API and four financial data APIs, all called directly over HTTP with `requests`, without the providers' SDKs.
+
+**LLM**
+
+| API | How it's used |
+|---|---|
+| **OpenAI-compatible Chat Completions** (`/chat/completions`, currently `deepseek-v4-flash`) | Planning, function calling (the model picks tools and arguments), and writing the final answer as structured JSON. Bearer-token auth; retries on rate limits and server errors |
+
+**Financial data**
+
+| API | Data | Auth |
+|---|---|---|
+| **FRED API** (St. Louis Fed) | US interest rates, Treasury yields, inflation, unemployment | API key |
+| **Twelve Data API** | Daily stock prices and gold (XAU/USD) | API key |
+| **SEC EDGAR API** | US company filings (10-K, 10-Q, 8-K) and XBRL financials: revenue, profit, EPS, assets | User-Agent header (name + email) |
+| **Bank Negara Malaysia OpenAPI** | Malaysia OPR history, ringgit exchange rates | None |
+
+All keys live in a local `.env` file (see [`.env.example`](.env.example)) and are masked out of logs, error messages and traces.
 
 ### Features
 
@@ -42,8 +54,12 @@ It remembers the recent turns of a conversation, so follow-up questions work nat
 
 ```
 你的问题：苹果 FY2024 的营收是多少？
-你的问题：那利润呢？        ← knows "that" means Apple FY2024
+答案：苹果公司 2024 财年（2023-10-01 至 2024-09-28）的营业收入为 3,910.35 亿美元。
+你的问题：那利润呢？
+答案：苹果公司 FY2024（2023-10-01 至 2024-09-28）净利润为 937.36 亿美元。
 ```
+
+The follow-up "那利润呢？" ("What about profit?") doesn't name the company or year; the agent fills them in from memory.
 
 Type `new` to clear the memory and start a new topic.
 
@@ -77,18 +93,30 @@ Type `ppt` to turn the conversation into a PowerPoint deck, with key-number card
 
 ### 项目介绍
 
-Finance Research Agent 是一个做金融研究的 AI 助手。用一般的话提问，它会去官方数据源找答案，而不是靠模型的记忆。答案里的每个数字都附上日期和来源。
-
-连接了四个数据源：
-
-| 数据源 | 数据 |
-|---|---|
-| **FRED** | 美国利率、国债收益率、通胀、失业率 |
-| **马来西亚国家银行（BNM）** | OPR 历史、令吉汇率 |
-| **SEC EDGAR** | 美国上市公司的文件和财报：营收、利润、EPS、资产 |
-| **Twelve Data** | 每日股价、黄金、白银 |
+Finance Research Agent 是一个做金融研究的 AI 助手。用一般的话提问，它会去官方数据源找答案，而不是靠模型的记忆。每个数字都有记录日期和来源（输入 `detail` 查看）。
 
 回答和生成的文件都是中文，为马来西亚的华语用户设计。
+
+### 使用的 API
+
+连接了 1 个 LLM API 和 4 个金融数据 API，全部用 `requests` 直接通过 HTTP 调用，没有用这些 API 的官方 SDK。
+
+**LLM**
+
+| API | 用途 |
+|---|---|
+| **兼容 OpenAI 的 Chat Completions**（`/chat/completions`，目前用 `deepseek-v4-flash`） | 规划、function calling（模型选择工具和参数）、用结构化 JSON 写最终答案。Bearer token 认证；遇到限速和服务器错误会自动重试 |
+
+**金融数据**
+
+| API | 数据 | 认证 |
+|---|---|---|
+| **FRED API**（圣路易斯联储） | 美国利率、国债收益率、通胀、失业率 | API key |
+| **Twelve Data API** | 每日股价、黄金（XAU/USD） | API key |
+| **SEC EDGAR API** | 美国上市公司的文件（10-K、10-Q、8-K）和 XBRL 财报：营收、利润、EPS、资产 | User-Agent 标头（名字 + 邮箱） |
+| **马来西亚国家银行 OpenAPI** | OPR 历史、令吉汇率 | 不需要 |
+
+所有 key 都放在本地的 `.env`（见 [`.env.example`](.env.example)），并且会从 logs、错误信息和 trace 里遮蔽掉。
 
 ### 功能
 
@@ -109,8 +137,12 @@ Finance Research Agent 是一个做金融研究的 AI 助手。用一般的话�
 
 ```
 你的问题：苹果 FY2024 的营收是多少？
-你的问题：那利润呢？        ← 知道"那"指的是苹果 FY2024
+答案：苹果公司 2024 财年（2023-10-01 至 2024-09-28）的营业收入为 3,910.35 亿美元。
+你的问题：那利润呢？
+答案：苹果公司 FY2024（2023-10-01 至 2024-09-28）净利润为 937.36 亿美元。
 ```
+
+追问“那利润呢？”没有说公司和年份，agent 会从记忆里补上。
 
 输入 `new` 清空记忆，开新话题。
 
