@@ -22,7 +22,7 @@ from validation import validate_args  # noqa: E402
 
 CASES_FILE = Path(__file__).resolve().parent / "cases.json"
 
-CATEGORIES = {"基本查数", "回归题", "多步骤", "拒绝反问"}
+CATEGORIES = {"基本查数", "回归题", "多步骤", "拒绝反问", "多轮追问", "读文件"}
 UNITS = {"%", "USD", "USD/oz", "count"}
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
@@ -89,6 +89,12 @@ def check_structure(data):
         for field in ("question", "why"):
             if not isinstance(case.get(field), str) or not case[field].strip():
                 errors.append(f"{where} 缺少 {field}")
+        if "history" in case:  # Questions asked first in the same conversation / 同一个对话里先问的问题
+            h = case["history"]
+            if not isinstance(h, list) or not h or not all(isinstance(q, str) and q.strip() for q in h):
+                errors.append(f"{where} history 必须是非空的问题列表")
+        if case.get("category") == "多轮追问" and "history" not in case:
+            errors.append(f"{where} 多轮追问的题目要有 history")
 
         checks = case.get("checks")
         if not isinstance(checks, list) or not checks:

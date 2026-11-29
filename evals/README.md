@@ -22,6 +22,11 @@ python evals\run_eval.py --only gold_2006_11_01
 只跑某几题，逗号分开。修 bug 时用这个。
 
 ```powershell
+python evals\run_eval.py --repeat 3
+```
+每题跑 3 次，3 次都通过才算通过。总结会列出“不稳定的题目”（例如 2/3）和“每次都失败”的题目。可以和 `--only` 一起用。
+
+```powershell
 python evals\run_eval.py --save-baseline
 ```
 跑完把结果存成 `evals/baseline.json`。
@@ -57,8 +62,9 @@ python evals\check_cases.py --live
 | 栏位 | 说明 |
 |---|---|
 | `id` | 唯一名称，小写英文、数字、底线 |
-| `category` | `基本查数`、`回归题`、`多步骤`、`拒绝反问` |
+| `category` | `基本查数`、`回归题`、`多步骤`、`拒绝反问`、`多轮追问`、`读文件` |
 | `question` | 交给 agent 的问题。只问固定的历史数据，不问"今天""最近" |
+| `history` | （选填，多轮追问必填）在同一个对话里先问的问题。执行器先问完这些（带短期记忆），再问 `question`；只记录、评分最后一题 |
 | `why` | 这一题为什么存在。回归题写明是哪个 bug |
 | `checks` | 检查项目，**全部通过这一题才算通过** |
 | `review_note` | （选填）这一题的评分标准还在观察中 |

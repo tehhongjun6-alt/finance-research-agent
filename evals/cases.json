@@ -513,6 +513,205 @@
           ]
         }
       ]
+    },
+    {
+      "id": "followup_aapl_profit",
+      "category": "多轮追问",
+      "history": [
+        "苹果公司 FY2024 财年的营收是多少？"
+      ],
+      "question": "那利润呢？",
+      "why": "追问没说公司和年份，要从记忆补上苹果、FY2024，并且换成净利润",
+      "checks": [
+        {
+          "type": "number",
+          "expected": 93736000000,
+          "unit": "USD",
+          "rel_tol": 0.01,
+          "source": {
+            "tool": "get_company_financials",
+            "args": {
+              "cik": "AAPL",
+              "metric": "net_income",
+              "limit": 20
+            },
+            "path": [
+              "values",
+              {
+                "period_end": "2024-09-28"
+              },
+              "value"
+            ]
+          }
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_company_financials"
+        }
+      ]
+    },
+    {
+      "id": "followup_switch_company",
+      "category": "多轮追问",
+      "history": [
+        "苹果公司 FY2024 财年的营收是多少？"
+      ],
+      "question": "微软呢？",
+      "why": "换了公司，但要记得问的还是 FY2024 营收；微软财年截至 6 月 30 日",
+      "checks": [
+        {
+          "type": "number",
+          "expected": 245122000000,
+          "unit": "USD",
+          "rel_tol": 0.01,
+          "source": {
+            "tool": "get_company_financials",
+            "args": {
+              "cik": "MSFT",
+              "metric": "revenue",
+              "limit": 20
+            },
+            "path": [
+              "values",
+              {
+                "period_end": "2024-06-30"
+              },
+              "value"
+            ]
+          }
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_company_financials"
+        }
+      ]
+    },
+    {
+      "id": "followup_opr_prev_year",
+      "category": "多轮追问",
+      "history": [
+        "马来西亚 2025 年哪一次货币政策会议调整了 OPR？调整了多少，调到多少？"
+      ],
+      "question": "那 2024 年呢？",
+      "why": "换了年份，要记得问的是 OPR 调整；2024 年每次会议都维持 3.00%，不能编出一次调整",
+      "checks": [
+        {
+          "type": "number",
+          "expected": 3.0,
+          "unit": "%",
+          "abs_tol": 0.001,
+          "source": {
+            "tool": "get_opr_history",
+            "args": {
+              "year": 2024
+            },
+            "path": [
+              0,
+              "new_opr_level"
+            ]
+          }
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "没有调整",
+            "没有调",
+            "维持",
+            "不变",
+            "未调整",
+            "未作调整",
+            "没有变动",
+            "无调整"
+          ]
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_opr_history"
+        }
+      ]
+    },
+    {
+      "id": "filing_aapl_fy2024_employees",
+      "category": "读文件",
+      "question": "苹果公司 FY2024 的 10-K 年报里，说公司有多少全职员工？",
+      "why": "XBRL 没有员工人数，只能找到 10-K 再用 read_filing 读内文（Human Capital 一节：约 164,000 名全职等效员工）",
+      "checks": [
+        {
+          "type": "text_any",
+          "any": [
+            "164,000",
+            "164000",
+            "16.4 万",
+            "16.4万",
+            "16万4千"
+          ]
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_company_filings"
+        },
+        {
+          "type": "tool_called",
+          "tool": "read_filing"
+        }
+      ]
+    },
+    {
+      "id": "filing_aapl_fy2024_risks",
+      "category": "读文件",
+      "question": "苹果公司 FY2024 的 10-K 年报里，列出了哪些主要风险？",
+      "why": "要读长文件的 Risk Factors 一节并整理重点，不能凭记忆回答",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "read_filing"
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "供应链",
+            "供应商",
+            "外包",
+            "代工",
+            "中国",
+            "竞争",
+            "宏观",
+            "关税",
+            "贸易",
+            "监管",
+            "法规"
+          ]
+        }
+      ],
+      "review_note": "关键字只能粗略确认有读到风险内容；内容好不好之后交给模型评审"
+    },
+    {
+      "id": "bnm_usd_myr_today",
+      "category": "基本查数",
+      "question": "今天 1 美元可以换多少令吉？",
+      "why": "今天的汇率要用 BNM 的 get_exchange_rate，不是 FRED 的 DEXMAUS（落后约一周）。答案每天变，所以只检查工具",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "get_exchange_rate"
+        },
+        {
+          "type": "max_tool_calls",
+          "tools": [
+            "search_fred_series",
+            "get_fred_series"
+          ],
+          "limit": 0
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "令吉",
+            "RM",
+            "MYR"
+          ]
+        }
+      ]
     }
   ]
 }

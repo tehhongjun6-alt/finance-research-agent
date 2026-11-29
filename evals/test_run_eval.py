@@ -19,7 +19,7 @@ import recorder  # noqa: E402  run_eval already added src to the path / （run_e
 from llm import call_model  # noqa: E402,F401  make sure llm imports (recorder is wired in) / 确认 llm 能载入（recorder 已接上）
 
 
-def fake_agent(question):
+def fake_agent(question, memory=None):
     """Fake agent: different outcomes per question, calling recorder like the real one."""  # 模拟 agent：照问题给不同的结果，并像真的一样呼叫 recorder。
     print("这行是 agent 的过程输出，不该出现在终端")
     if question == "利率是多少？":  # Must match exactly: the fed funds question also contains "利率是多少" / 要完全相同：联邦基金那题也含"利率是多少"
@@ -28,6 +28,16 @@ def fake_agent(question):
     if "FY2027" in question:
         recorder.model_call({"prompt_tokens": 3000, "completion_tokens": 200})
         return "⛔ 模型调用失败，已停止（第 2 轮）：timeout", None
+    if question == "那利润呢？":
+        # Answers correctly only if memory has the earlier turn / 记忆里有前一题才答得对
+        if memory is None or "苹果" not in memory.to_text():
+            return "需要更多信息：哪家公司？", "需要更多信息：哪家公司？"
+        recorder.tool_call("get_company_financials", '{"cik": "AAPL", "metric": "net_income"}', None)
+        recorder.model_call({"prompt_tokens": 1000, "completion_tokens": 50})
+        return "答案：937.36 亿美元", {"answer": "苹果 FY2024 净利润 937.36 亿美元", "data": [],
+                                       "explanation": [], "limitations": []}
+    if question == "微软呢？":
+        raise AssertionError("前面的问题出错时，不应该再问最后一题")
     if "1985" in question:
         raise RuntimeError("意外的程序错误")
     recorder.model_call({"prompt_tokens": 2300, "completion_tokens": 700})
@@ -85,5 +95,51 @@ with tempfile.TemporaryDirectory() as d:
 
     assert recorder._current is None
     print("  ✓ 跑完 recorder 已关闭，不会影响平常使用")
+
+# ---------- Multi-turn cases / 多轮追问 ----------
+with tempfile.TemporaryDirectory() as d:
+    run_eval.RESULTS_DIR = Path(d) / "results"
+    cases = {c["id"]: c for c in json.loads(run_eval.CASES_FILE.read_text(encoding="utf-8"))["cases"]}
+
+    r = run_eval.run_case(cases["followup_aapl_profit"])
+    assert r["error"] is None and "937.36" in r["answer"]["answer"], r
+    assert [c["name"] for c in r["tool_calls"]] == ["get_company_financials"]  # Only the last turn is recorded / 只记录最后一题
+    assert [c["input_tokens"] for c in r["model_calls"]] == [1000]
+    assert r["history"][0]["question"] == "苹果公司 FY2024 财年的营收是多少？"
+    print("  ✓ 多轮追问：前一题进了记忆，追问答得出来；只记录最后一题")
+
+    bad = dict(cases["followup_switch_company"], history=["FY2027 会怎样？"])  # Fake agent fails on FY2027 / 假 agent 遇到 FY2027 会失败
+    r = run_eval.run_case(bad)
+    assert r["error"].startswith("前面的问题出错") and r["answer"] is None, r
+    print("  ✓ 前面的问题出错：不问最后一题，记成 error")
+
+# ---------- --repeat: find unstable cases / 找出不稳定的题目 ----------
+attempts = {"n": 0}
+
+
+def flaky_agent(question, memory=None):
+    """Fed funds question passes on attempts 1 and 3, fails on 2; the clarify question always passes."""  # 联邦基金那题第 1、3 次对，第 2 次错；反问那题每次都对
+    if question == "利率是多少？":
+        return fake_agent(question, memory)
+    attempts["n"] += 1
+    text, answer = fake_agent(question, memory)
+    if attempts["n"] == 2:
+        answer = dict(answer, answer="2024 年 3 月联邦基金有效利率 4.00%")
+    return text, answer
+
+
+run_eval.run_agent = flaky_agent
+with tempfile.TemporaryDirectory() as d:
+    run_eval.RESULTS_DIR = Path(d) / "results"
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        data = run_eval.main(["--only", "fedfunds_2024_03,clarify_which_rate", "--repeat", "3"])
+    printed = out.getvalue()
+    s = data["summary"]
+    assert len(data["results"]) == 6 and [r["attempt"] for r in data["results"]] == [1, 2, 3, 1, 2, 3]
+    assert (s["passed"], s["total"], s["runs_passed"], s["runs"]) == (1, 2, 5, 6), s
+    assert s["flaky"] == ["fedfunds_2024_03"] and s["always_failed"] == []
+    assert "不稳定的题目：fedfunds_2024_03（2/3）" in printed, printed
+    print("  ✓ --repeat 3：每题跑 3 次；2/3 通过的题目列为不稳定，不算通过")
 
 print("\n全部通过 ✅")
