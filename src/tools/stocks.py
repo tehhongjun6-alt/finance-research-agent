@@ -97,7 +97,7 @@ def fetch_in_chunks(params, start_date):
 
 
 def get_stock_price(ticker, start_date=None, end_date=None, limit=20):
-    """Get prices for one US stock (or gold, silver). / 查一只美股（或黄金、白银）的股价。
+    """Get prices for one US stock (or gold). / 查一只美股（或黄金）的股价。
 
     No dates: return the latest limit trading days / 不给日期：回传最近 limit 个交易日
     With dates: return that period; over 150 trading days is downsampled to weekly or monthly / 给日期：回传这段期间；超过 150 个交易日就自动降频成每周或每月
@@ -193,7 +193,8 @@ TOOLS = [
             "name": "get_stock_price",
             "description": (
                 "查一只美股的股价（开盘、最高、最低、收盘、成交量），来源 Twelve Data。"
-                "也能查黄金 XAU/USD、白银 XAG/USD（美元/盎司）；FRED 没有金价，查金价直接用这个工具。"
+                "也能查黄金 XAU/USD（美元/盎司）；FRED 没有金价，查金价直接用这个工具。"
+                "查不到白银（免费方案不提供 XAG/USD），问银价时直接说明查不到。"
                 "期间超过约 150 个交易日会自动降频成每周或每月，所以长期走势也只要查一次。"
                 "会附上期间涨跌幅、最高价、最低价，直接引用 summary，不要自己重算。"
                 "免费额度有限，一个问题里同一只股票只查一次，用 start_date / end_date 一次查完整段期间。"
@@ -201,7 +202,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "ticker": {"type": "string", "description": "美股代码，例如 NVDA、AAPL；黄金 XAU/USD，白银 XAG/USD"},
+                    "ticker": {"type": "string", "description": "美股代码，例如 NVDA、AAPL；黄金 XAU/USD"},
                     "start_date": {"type": "string", "format": "date", "description": "开始日期 YYYY-MM-DD"},
                     "end_date": {"type": "string", "format": "date", "description": "结束日期 YYYY-MM-DD"},
                     "limit": {

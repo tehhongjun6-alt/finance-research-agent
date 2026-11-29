@@ -105,12 +105,40 @@ def fetch_text(url):
     return resp.text
 
 
-def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
+# A section heading at the start of a line: "Item 1A." (10-K / 10-Q) or "Item 5.02" (8-K)
+# 行首的章节标题："Item 1A."（10-K / 10-Q）或 "Item 5.02"（8-K）
+ITEM_RE = re.compile(r"(?im)^[ \t\xa0]*item[ \t\xa0]+(\d{1,2}(?:\.\d{2}|[A-C])?)\b")
+
+
+def normalize_item(section):
+    """Normalize a section name, e.g. Item 1a / 1A. -> 1A."""  # 统一章节写法，例如 Item 1a、1A. → 1A
+    s = re.sub(r"(?i)^\s*item\s*", "", str(section)).strip().rstrip(".").upper()
+    return s
+
+
+def find_sections(text):
+    """Where each Item section starts and ends. / 每个 Item 章节从哪里开始、到哪里结束。
+
+    The table of contents lists every heading too, a few characters apart; the real section is
+    the occurrence with the most text before the next heading.
+    目录也会列出每个标题，彼此只隔几个字；真正的章节是"到下一个标题之间字最多"的那一次。
+    """
+    heads = [(m.start(), m.group(1).upper()) for m in ITEM_RE.finditer(text)]
+    sections = {}
+    for i, (start, item) in enumerate(heads):
+        end = heads[i + 1][0] if i + 1 < len(heads) else len(text)
+        if item not in sections or end - start > sections[item][1] - sections[item][0]:
+            sections[item] = (start, end)
+    return sections
+
+
+def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0, section=None):
     """Read the text of one SEC filing. / 读取一份 SEC 文件的文字内容。
 
     url: the document link from get_company_filings / url：get_company_filings 给的原文连结
     max_chars: max characters to return this time / max_chars：这次最多回传几个字
     offset: character to start from; 0 the first time, then the next_offset returned last time / offset：从第几个字开始读；第一次是 0，要读下一段就用上次回传的 next_offset
+    section: jump straight to an Item, e.g. "1A" (risk factors), "7" (MD&A), "5.02" / section：直接跳到某个 Item，例如 "1A"（风险因素）、"7"（管理层讨论）、"5.02"
     """
     check_sec_url(url)
     if max_chars < 500:
@@ -127,11 +155,25 @@ def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
     if offset >= total and total > 0:
         raise ValueError(f"offset {offset} 超过文件长度 {total}")
 
+    info = None
+    if section:
+        item = normalize_item(section)
+        sections = find_sections(text)
+        if item not in sections:
+            found = ", ".join(sorted(sections)) or "无"
+            raise ValueError(f"这份文件找不到 Item {item}；找得到的章节：{found}")
+        sec_start, sec_end = sections[item]
+        # Reading the next page passes next_offset (inside the section); otherwise start at the heading
+        # 读下一页时会传 next_offset（在章节里面）；不然就从标题开始
+        if not sec_start <= offset < sec_end:
+            offset = sec_start
+        info = (item, sec_start, sec_end)
+
     chunk = text[offset:offset + max_chars]
     end = offset + len(chunk)
     has_more = end < total
 
-    return {
+    result = {
         "url": url,
         "total_chars": total,
         "offset": offset,
@@ -141,6 +183,18 @@ def read_filing(url, max_chars=DEFAULT_MAX_CHARS, offset=0):
         "next_offset": end if has_more else None,
         "text": chunk,
     }
+    if info:
+        item, sec_start, sec_end = info
+        left = max(sec_end - end, 0)
+        result["section"] = {
+            "item": item,
+            "section_chars": sec_end - sec_start,
+            "chars_left_in_section": left,  # 0 = this section is fully read / 0 = 这一章已经读完
+        }
+        if left == 0:
+            result["text"] = text[offset:min(end, sec_end)]  # Don't spill into the next section / 不要读进下一章
+            result["returned_chars"] = len(result["text"])
+    return result
 
 
 # Spec written up front, used directly when wired into the agent / 先写好说明书，之后接进 agent 时直接用
@@ -156,6 +210,10 @@ TOOLS = [
                 "目前只读主文件，不读附件（例如业绩新闻稿通常在附件 99.1，读不到）。"
                 "文件太长时只回传一部分，has_more 为 true 时可以用 next_offset 再读下一段。"
                 "只读跟问题有关的文件（例如问高管变动就只读 5.02），一个问题最多读 5 份。"
+                "10-K / 10-Q 很长（常超过 20 万字），问特定内容时用 section 直接跳到那一章，不要从头翻："
+                "1 业务、1A 风险因素、7 管理层讨论与分析、8 财务报表；8-K 用 5.02、2.02 这类编号。"
+                "回传的 section.chars_left_in_section 是这一章还剩几个字；"
+                "概括性问题（例如主要风险有哪些）读一两页就够，不必读完整章。"
             ),
             "parameters": {
                 "type": "object",
@@ -171,6 +229,10 @@ TOOLS = [
                         "type": "integer",
                         "minimum": 0,
                         "description": "从第几个字开始读，默认 0；读下一段时填上次的 next_offset",
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "直接跳到某个 Item 章节，例如 \"1A\"（风险因素）、\"7\"（管理层讨论）、\"5.02\"",
                     },
                 },
                 "required": ["url"],
