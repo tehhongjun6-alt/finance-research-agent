@@ -15,8 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import requests  # noqa: E402
 
 import agent  # noqa: E402
+import config  # noqa: E402
 import llm  # noqa: E402
 from tools import sec, sec_reader  # noqa: E402
+
+# Placeholder model settings so this offline test runs without a .env (all requests here are fake)
+# 假的模型设置，让这个离线测试不用 .env 也能跑（这里的请求全部是假的）
+config.BASE_URL = config.BASE_URL or "https://relay.test/v1"
+config.API_KEY = config.API_KEY or "test-key"
+config.MODEL = config.MODEL or "test-model"
 
 
 class FakeResp:
@@ -134,5 +141,15 @@ text, answer = agent.run_agent("马来西亚 OPR 是多少？")
 assert ran == ["get_opr"], ran
 assert isinstance(answer, dict) and "2.75" in answer["answer"]
 print("  ✓ 照样执行了工具，再交出合格的答案")
+
+# ========== D. No .env: a clear message, not a KeyError / 没有 .env：清楚提示，不是 KeyError ==========
+print("\nD. 没有设置模型（没有 .env）")
+saved = config.API_KEY
+config.API_KEY = ""
+llm.requests.post = lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应该送出请求"))
+msg = expect_error(llm.call_model, [{"role": "user", "content": "x"}])
+assert "RELAY_API_KEY" in msg and ".env.example" in msg, msg
+config.API_KEY = saved
+print("  ✓ 缺少 RELAY_API_KEY：说明要复制 .env.example，而且不送出请求")
 
 print("\n全部通过 ✅")

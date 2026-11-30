@@ -3,7 +3,7 @@ import time
 
 import requests
 
-from config import BASE_URL, API_KEY, MODEL
+from config import BASE_URL, API_KEY, MODEL, require_model_config
 import recorder
 from tracing import observe, update_generation
 
@@ -48,6 +48,7 @@ def post_with_retry(body):
 # 不自动记录输入：tools 说明书每次都一样又很长，只记 messages
 @observe(as_type="generation", capture_input=False, capture_output=False)
 def call_model(messages, tools=None, response_format=None):
+    require_model_config()  # No .env: clear message instead of a request to a blank URL / 没有 .env：清楚提示，而不是送请求到空白网址
     update_generation(input=messages, model=MODEL)
     body = {"model": MODEL, "messages": messages}
     if tools:

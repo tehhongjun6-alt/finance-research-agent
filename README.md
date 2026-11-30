@@ -85,6 +85,29 @@ Type `ppt` to turn the conversation into a PowerPoint deck, with key-number card
 
 `slides` makes the same deck as an animated web page (one HTML file).
 
+### Quick start
+
+Needs Python 3 (tested on 3.14).
+
+```bash
+git clone https://github.com/tehhongjun6-alt/finance-research-agent.git
+cd finance-research-agent
+python -m venv .venv
+.venv\Scripts\activate          # macOS / Linux: source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Copy `.env.example` to `.env` and fill in your keys. `RELAY_BASE_URL`, `RELAY_API_KEY` and `MODEL` are required; each data source works once its own key is set.
+
+```bash
+python src/main.py                              # conversation mode
+python src/main.py "马来西亚现在的 OPR 是多少？"   # ask one question
+```
+
+In conversation mode: `detail`, `new`, `summary`, `ppt`, `slides`, `exit`. Add `--verbose` to see planning and tool calls.
+
+Offline tests (no keys, no cost): `python tests/test_robustness.py`. The eval suite: `python evals/run_eval.py` (see [`evals/README.md`](evals/README.md)).
+
 ---
 
 ## 中文
@@ -167,3 +190,26 @@ Finance Research Agent 是一个做金融研究的 AI 助手。用一般的话�
 </details>
 
 输入 `slides` 可以把同一份简报做成有动效的网页（一个 HTML 文件）。
+
+### 快速开始
+
+需要 Python 3（在 3.14 测试过）。
+
+```bash
+git clone https://github.com/tehhongjun6-alt/finance-research-agent.git
+cd finance-research-agent
+python -m venv .venv
+.venv\Scripts\activate          # macOS / Linux：source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+把 `.env.example` 复制成 `.env`，填入自己的 key。`RELAY_BASE_URL`、`RELAY_API_KEY`、`MODEL` 必填；各个数据源填了自己的 key 才能用。
+
+```bash
+python src/main.py                              # 对话模式
+python src/main.py "马来西亚现在的 OPR 是多少？"   # 只问一题
+```
+
+对话模式里可以输入：`detail`、`new`、`summary`、`ppt`、`slides`、`exit`。加 `--verbose` 可以看到规划和工具调用。
+
+离线测试（不需要 key、不花钱）：`python tests/test_robustness.py`。Eval：`python evals/run_eval.py`（见 [`evals/README.md`](evals/README.md)）。

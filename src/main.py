@@ -4,6 +4,7 @@ import io
 import sys
 
 from agent import run_agent
+from config import require_model_config
 from log import ConversationLog
 from memory import ShortMemory
 from report import make_report
@@ -34,6 +35,11 @@ def short_text(text, answer):
 
 
 def main():
+    try:
+        require_model_config()  # Check .env before the first question, not halfway through / 在问第一题之前就检查 .env，而不是问到一半才出错
+    except RuntimeError as e:
+        print(e)
+        return
     args = sys.argv[1:]
     verbose = "--verbose" in args  # Show planning, tool calls and full answers / 显示规划、工具调用和完整答案
     args = [a for a in args if a != "--verbose"]

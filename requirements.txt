@@ -2,3 +2,4 @@ requests
 python-dotenv
 python-pptx
 langfuse
+lxml!=6.2.1  # 6.2.1 has no prebuilt Windows wheel and needs a C++ compiler / 6.2.1 没有 Windows 预编译包，要 C++ 编译器才装得起来
