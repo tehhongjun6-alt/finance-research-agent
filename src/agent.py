@@ -3,7 +3,7 @@ import json
 from datetime import date
 from pathlib import Path
 
-from answer import ANSWER_FORMAT_TEXT, check_answer, parse_answer, render_answer
+from answer import ANSWER_FORMAT_TEXT, check_answer, parse_answer, render_answer, repair_answer
 from config import MAX_STEPS
 from llm import call_model
 from planner import make_plan, print_plan
@@ -177,6 +177,10 @@ def run_agent(question, memory=None):
             # 4b: the model gave a final answer; check its format first / 4b：模型交出最终答案，先检查格式
             answer, errors = parse_answer(message["content"])
             if not errors:
+                # Fix small problems in code first; only real format errors go back for a rewrite
+                # 先用程序修小问题；只有真正的格式错误才退回重写
+                for note in repair_answer(answer):
+                    print(f"[第 {step} 轮] 🔧 {note}")
                 errors = check_answer(answer)
 
             if not errors:

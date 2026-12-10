@@ -27,7 +27,7 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
 - data 里只能放工具返回的数字，不能凭记忆。由工具数字算出来的（涨跌幅、差额）也放进 data，source 写"由 XX 计算"。
 - data 的 value 只放数值和单位，例如 "125.53 美元"、"-14.01%"，不超过 40 个字；说明写在 item。
 - 文件里的事件也算数据：item 写文件和事件，例如 "8-K Item 5.02 CEO 辞任"，value 写最短的结果，例如 "辞任，即时生效"。
-- explanation 只放推论和一般知识，不能出现 data 里没有的数字；要引用数字，先把它放进 data。
+- explanation 只放推论和一般知识，尽量不写数字。一定要引用数字时，那个数字必须已经在 data 里；data 里没有的数字（包括自己算的、凭记忆的）会被程序连同那一句一起删掉。
 - 简短：只放回答问题需要的东西。
   - answer 不超过 100 字。
   - data 最多 8 项，只放 answer 用到的数字；走势题放起点、终点、最高、最低等关键点，不要逐年列出。
@@ -51,6 +51,66 @@ LABEL_BEFORE_RE = re.compile(r"(附件|Item|Exhibit|EX-)\s*$", re.IGNORECASE)
 
 # Required fields of each data item (url may be an empty string) / data 里每一笔必须有的栏位（url 可以是空字符串）
 DATA_FIELDS = ["item", "value", "date", "source", "url"]
+
+
+DATA_NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _to_float(text):
+    return float(text.replace(",", "").rstrip("%"))
+
+
+def _is_supported(n, data_numbers):
+    """Is number n (as written) in data, allowing rounding and sign? e.g. 5.5 = 5.50, 4.69 ~ 4.6853, 14.01% ~ -14.01%."""  # data 里有没有这个数字（容许四舍五入和正负号）
+    value = _to_float(n)
+    digits = n.rstrip("%").split(".")
+    tol = 0.5 * 10 ** -len(digits[1]) if len(digits) > 1 else 0.5
+    return any(abs(abs(d) - abs(value)) <= tol + 1e-9 for d in data_numbers)
+
+
+def unsupported_numbers(obj):
+    """Numbers in explanation that are not in data: {explanation index: [numbers]}."""  # explanation 里不在 data 的数字：{第几项: [数字]}
+    if not (isinstance(obj.get("data"), list) and isinstance(obj.get("explanation"), list)):
+        return {}
+    data_text = " ".join(
+        f"{r.get('item', '')} {r.get('value', '')} {r.get('date', '')}"
+        for r in obj["data"] if isinstance(r, dict)
+    )
+    data_numbers = [_to_float(m.group()) for m in DATA_NUMBER_RE.finditer(data_text)]
+    result = {}
+    for i, item in enumerate(obj["explanation"]):
+        if not isinstance(item, str):
+            continue
+        missing = []
+        for m in NUMBER_RE.finditer(item):
+            if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
+                continue
+            if not _is_supported(m.group(), data_numbers):
+                missing.append(m.group())
+        if missing:
+            result[i] = missing
+    return result
+
+
+def repair_answer(obj):
+    """Fix small problems in code instead of asking the model to rewrite (a rewrite costs 20-30 s).
+
+    - data item without url: fill in an empty string
+    - explanation sentence with numbers not in data: drop that sentence (explanation is the unverified section)
+    Returns a list of notes on what was changed.
+    """  # 用程序修小问题，不退回重写（重写一次要 20 到 30 秒）：补空的 url；删掉含 data 没有数字的补充说明
+    notes = []
+    if isinstance(obj.get("data"), list):
+        for i, row in enumerate(obj["data"]):
+            if isinstance(row, dict) and "url" not in row:
+                row["url"] = ""
+                notes.append(f"data[{i}] 没有 url，补上空字符串")
+    bad = unsupported_numbers(obj)
+    if bad:
+        obj["explanation"] = [x for i, x in enumerate(obj["explanation"]) if i not in bad]
+        for i, missing in bad.items():
+            notes.append(f"删掉 explanation[{i}]：数字 {missing} 不在 data 里")
+    return notes
 
 
 # ========== 1. Parse / 解析 ==========
@@ -116,24 +176,9 @@ def check_answer(obj):
 
     # Numbers in explanation must appear in data first (#8: facts from tools must not sit only in the "unverified" section)
     # explanation 里的数字必须先出现在 data（#8：工具查到的事实不能只放在"未核实"区）
-    if isinstance(obj.get("data"), list) and isinstance(obj.get("explanation"), list):
-        data_text = " ".join(
-            f"{r.get('item', '')} {r.get('value', '')} {r.get('date', '')}"
-            for r in obj["data"] if isinstance(r, dict)
-        ).replace(",", "")
-        for i, item in enumerate(obj["explanation"]):
-            if not isinstance(item, str):
-                continue
-            missing = []
-            for m in NUMBER_RE.finditer(item):
-                n = m.group()
-                if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
-                    continue
-                if n.replace(",", "") not in data_text:
-                    missing.append(n)
-            if missing:
-                errors.append(f"explanation[{i}] 里的数字 {missing} 不在 data 里："
-                              "工具查到或算出来的数字要先放进 data，不确定的就删掉")
+    for i, missing in unsupported_numbers(obj).items():
+        errors.append(f"explanation[{i}] 里的数字 {missing} 不在 data 里："
+                      "工具查到或算出来的数字要先放进 data，不确定的就删掉")
 
     # Every item in explanation and limitations must be text / explanation、limitations 里每一项都要是文字
     for field in ["explanation", "limitations"]:

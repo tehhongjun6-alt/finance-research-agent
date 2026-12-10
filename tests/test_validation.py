@@ -350,6 +350,22 @@ errs = check_answer(long_v)
 assert len(errs) == 1 and "data[2].value 太长" in errs[0], errs
 print("  ✓ data.value 超过 40 字 → 退回")
 
+from answer import repair_answer  # noqa: E402
+
+rounded = dict(base, explanation=["收盘约 125.5 美元，跌幅 14.0%"])
+assert check_answer(rounded) == [], check_answer(rounded)
+zeros = dict(base, data=base["data"] + [{"item": "利率", "value": "5.5%", "date": "2024-03-01", "source": "FRED", "url": ""}],
+             explanation=["利率 5.50% 维持高位"])
+assert check_answer(zeros) == [], check_answer(zeros)
+print("  ✓ 四舍五入（125.5 ≈ 125.53）、多一个 0（5.50% = 5.5%）、正负号（14.0% ≈ -14.01%）都算同一个数字")
+
+fixable = dict(base, data=[dict(r) for r in base["data"]], explanation=["跌 -14.01% 和大盘同步", "盘中最低 148.80"])
+del fixable["data"][0]["url"]
+notes = repair_answer(fixable)
+assert fixable["data"][0]["url"] == "" and fixable["explanation"] == ["跌 -14.01% 和大盘同步"], fixable
+assert len(notes) == 2 and check_answer(fixable) == [], (notes, check_answer(fixable))
+print("  ✓ repair_answer：补上空的 url、只删掉含 data 没有数字的那一句，修完就合格，不用重写")
+
 print("\n=== 9. 入口程序 ===")
 import py_compile  # noqa: E402
 for f in ["main.py", "report.py", "slides.py", "ppt.py"]:
