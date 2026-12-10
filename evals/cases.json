@@ -712,6 +712,25 @@
           ]
         }
       ]
+    },
+    {
+      "id": "us_debt_and_yield_two_parts",
+      "category": "多步骤",
+      "question": "hi 帮我查看美国的国债目前到了多少了利息是多少？",
+      "why": "一题问两件事：国债总额（清楚）和利息（模糊）。之前 agent 整题只反问利息，用户回答后国债总额就被漏掉。清楚的部分应该照样查出来；总额每季变，所以不检查数字，只检查有没有查、有没有答",
+      "checks": [
+        {
+          "type": "tool_called",
+          "tool": "get_fred_series"
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "万亿",
+            "trillion"
+          ]
+        }
+      ]
     }
   ]
 }
