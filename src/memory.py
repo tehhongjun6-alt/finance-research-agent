@@ -1,8 +1,8 @@
 """Short-term memory: remember the last few "question + final answer" turns so the agent can follow up. / 短期记忆：记住最近几轮的"问题 + 最终答案"，让 agent 能接着上一题聊。
 
 Design principles: / 设计原则：
-- Store only the question and a slim answer: answer + data (data without url), not raw tool results
-- 只记问题和精简后的答案：answer + data（data 去掉 url），不记工具原始结果
+- Store only the question and a slim answer: reply + answer + data (data without url), not raw tool results
+- 只记问题和精简后的答案：reply + answer + data（data 去掉 url），不记工具原始结果
 - Don't store explanation or limitations: the former is unverified, the latter mostly only matters for that question
 - explanation、limitations 不记：前者没经过核实，后者大多只跟当题有关
 - The full answer is saved separately in logs/ (see log.py) for summaries and for people / - 完整答案另外存在 logs/（见 log.py），给"对话总结"和人回头看
@@ -25,14 +25,22 @@ MEMORY_DATA_FIELDS = ["item", "value", "date", "source"]  # Keep only these fiel
 
 
 def slim_answer(answer):
-    """Slim the full answer down for memory: keep only answer + data (without url)."""  # 把完整答案精简成记忆用的版本：只留 answer + data（去掉 url）。
-    return {
-        "answer": answer.get("answer", ""),
-        "data": [
-            {k: row.get(k, "") for k in MEMORY_DATA_FIELDS}
-            for row in answer.get("data", []) if isinstance(row, dict)
-        ],
-    }
+    # 把完整答案精简成记忆用的版本：reply（用户看到的那段话）+ answer + data（去掉 url）。
+    # 存 reply，连问几个"为什么"时说法才会前后一致；reply 和 answer 一样时只存一次。
+    """Slim the full answer down for memory: reply (what the user saw) + answer + data (without url).
+
+    reply is kept so a series of "why?" follow-ups stays consistent; if it equals answer, it is stored once.
+    """
+    slim = {}
+    reply = answer.get("reply", "")
+    if reply and reply.strip() != str(answer.get("answer", "")).strip():
+        slim["reply"] = reply
+    slim["answer"] = answer.get("answer", "")
+    slim["data"] = [
+        {k: row.get(k, "") for k in MEMORY_DATA_FIELDS}
+        for row in answer.get("data", []) if isinstance(row, dict)
+    ]
+    return slim
 
 
 def answer_to_text(answer):

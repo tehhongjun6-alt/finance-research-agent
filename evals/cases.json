@@ -731,6 +731,115 @@
           ]
         }
       ]
+    },
+    {
+      "id": "chat_greeting",
+      "category": "聊天",
+      "question": "你好",
+      "why": "打招呼要像人一样简短回应，不查工具、不交报告",
+      "checks": [
+        {
+          "type": "reply",
+          "max_chars": 200
+        },
+        {
+          "type": "max_tool_calls",
+          "limit": 0
+        }
+      ]
+    },
+    {
+      "id": "chat_concept_rate_hike",
+      "category": "聊天",
+      "question": "为什么升息通常会压低股市？",
+      "why": "问概念要用讲的解释，不需要查数据",
+      "checks": [
+        {
+          "type": "reply",
+          "max_chars": 200
+        },
+        {
+          "type": "max_tool_calls",
+          "limit": 0
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "借贷",
+            "成本",
+            "折现",
+            "贴现",
+            "估值",
+            "利息"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chat_followup_why_opr_cut",
+      "category": "聊天",
+      "history": [
+        "马来西亚 2025 年哪一次货币政策会议调整了 OPR？调整了多少，调到多少？"
+      ],
+      "question": "为什么要降？",
+      "why": "接着上一题讨论原因：要记得在讲 2025 年 7 月降息，用讲的回答；讲到的利率数字必须查过",
+      "checks": [
+        {
+          "type": "reply",
+          "max_chars": 200
+        },
+        {
+          "type": "reply_numbers_in_data"
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "通胀",
+            "经济",
+            "增长",
+            "贸易",
+            "关税",
+            "不确定"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chat_opr_reply",
+      "category": "聊天",
+      "question": "2025 年 7 月国行把 OPR 调到多少？",
+      "why": "查数据的题也要有聊天版回答；回答里的数字必须在 data 里",
+      "checks": [
+        {
+          "type": "number",
+          "expected": 2.75,
+          "unit": "%",
+          "abs_tol": 0.001,
+          "source": {
+            "tool": "get_opr_history",
+            "args": {
+              "year": 2025
+            },
+            "path": [
+              {
+                "date": "2025-07-09"
+              },
+              "new_opr_level"
+            ]
+          }
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_opr_history"
+        },
+        {
+          "type": "reply",
+          "max_chars": 200
+        },
+        {
+          "type": "reply_numbers_in_data"
+        }
+      ]
     }
   ]
 }

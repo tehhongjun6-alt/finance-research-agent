@@ -62,7 +62,7 @@ python evals\check_cases.py --live
 | 栏位 | 说明 |
 |---|---|
 | `id` | 唯一名称，小写英文、数字、底线 |
-| `category` | `基本查数`、`回归题`、`多步骤`、`拒绝反问`、`多轮追问`、`读文件` |
+| `category` | `基本查数`、`回归题`、`多步骤`、`拒绝反问`、`多轮追问`、`读文件`、`聊天` |
 | `question` | 交给 agent 的问题。只问固定的历史数据，不问"今天""最近" |
 | `history` | （选填，多轮追问必填）在同一个对话里先问的问题。执行器先问完这些（带短期记忆），再问 `question`；只记录、评分最后一题 |
 | `why` | 这一题为什么存在。回归题写明是哪个 bug |
@@ -82,6 +82,8 @@ python evals\check_cases.py --live
 | `max_seconds` | `limit` | 整题的时间不超过上限 |
 | `clarification` | | agent 反问，而不是直接回答 |
 | `data_has_no_item` | `contains` | 答案的 data 里没有任何一笔含有这些字串（用来抓编出来的数字） |
+| `reply` | `max_chars` | 答案有聊天版回答 `reply`，而且不超过 `max_chars` 字 |
+| `reply_numbers_in_data` | | `reply` 里的金额和百分比都在 data 里（容许四舍五入；年份、日期、件数不检查） |
 
 单位：`%`、`USD`、`USD/oz`、`count`。
 

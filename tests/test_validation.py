@@ -185,6 +185,14 @@ print("  ✓ 记忆只留 answer + data，data 去掉 url")
 assert "explanation" in full and full["data"][0]["url"]
 print("  ✓ 原本的答案没有被改动（屏幕显示照旧）")
 
+m2 = ShortMemory()
+m2.add("为什么跌？", dict(full, reply="主要是 11/20 那天收在 125.53，市场情绪转弱。"))
+stored = json.loads(m2.turns[0]["answer"])
+assert list(stored) == ["reply", "answer", "data"] and stored["reply"].startswith("主要是"), stored
+m2.add("然后呢？", dict(full, reply="英伟达本月下跌"))
+assert "reply" not in json.loads(m2.turns[1]["answer"])
+print("  ✓ 记忆也存 reply（连问为什么时说法一致）；reply 和 answer 一样时只存一次")
+
 m.add("那利润呢？", "请问是哪一家公司？")
 assert m.turns[1]["answer"] == "请问是哪一家公司？"
 print("  ✓ 反问这类普通文字照原样存")
@@ -322,7 +330,7 @@ with tempfile.TemporaryDirectory() as d:
 print("\n=== 8. #8：数据放 data，explanation 只放推论 ===")
 from answer import check_answer  # noqa: E402
 
-base = {"answer": "英伟达 11/20 大跌", "limitations": [],
+base = {"reply": "英伟达 11/20 跌了 -14.01%，收在 125.53 美元。", "answer": "英伟达 11/20 大跌", "limitations": [],
         "data": [{"item": "NVDA 收盘", "value": "125.53 美元", "date": "2026-11-20", "source": "Twelve Data", "url": ""},
                  {"item": "NVDA 单日跌幅", "value": "-14.01%", "date": "2026-11-20", "source": "由收盘价计算", "url": ""}]}
 
@@ -365,6 +373,74 @@ notes = repair_answer(fixable)
 assert fixable["data"][0]["url"] == "" and fixable["explanation"] == ["跌 -14.01% 和大盘同步"], fixable
 assert len(notes) == 2 and check_answer(fixable) == [], (notes, check_answer(fixable))
 print("  ✓ repair_answer：补上空的 url、只删掉含 data 没有数字的那一句，修完就合格，不用重写")
+
+print("\n=== 8b. 聊天版回答（reply） ===")
+from answer import render_answer  # noqa: E402
+
+no_reply = {k: v for k, v in base.items() if k != "reply"}
+no_reply["explanation"] = []
+assert "缺少栏位 reply" in check_answer(no_reply)
+notes = repair_answer(no_reply)
+assert no_reply["reply"] == no_reply["answer"] and check_answer(no_reply) == [], (notes, check_answer(no_reply))
+print("  ✓ 没有 reply：检查会抓到；repair 用 answer 代替，不用重写")
+
+too_long = dict(base, explanation=[], reply="跌了 -14.01%。" + "这是很长的讨论。" * 30)
+assert any("reply 太长" in e for e in check_answer(too_long)), check_answer(too_long)
+print("  ✓ reply 超过 200 字 → 检查会抓到")
+
+s1, s2, s3 = "跌了 -14.01%，收在 125.53 美元。", "主要是市场情绪转弱，" + "大家担心估值" * 12 + "。", "这一句很长" * 20 + "！"
+trim = dict(base, explanation=[], reply=s1 + s2 + s3)
+notes = repair_answer(trim)
+assert trim["reply"] == s1 + s2 and len(trim["reply"]) <= 200 and check_answer(trim) == [], (len(trim["reply"]), notes)
+print("  ✓ reply 太长：repair 从最后一句开始整句删，删到 200 字以内，不用重写")
+
+one = dict(base, explanation=[], reply="跌了 -14.01%" + "，还有很多话" * 40 + "。")
+repair_answer(one)
+assert one["reply"].startswith("跌了") and any("reply 太长" in e for e in check_answer(one))
+print("  ✓ 只有一句而且太长：不硬切句子，留给模型重写")
+
+semi = dict(base, explanation=[], reply="跌了 -14.01%；" + "后面还有很长的分析" * 25 + "。")
+repair_answer(semi)
+assert semi["reply"] == "跌了 -14.01%。", semi["reply"]
+print("  ✓ 删在分号后面：改成句号收尾，读起来不像没讲完")
+
+opr = {"answer": "OPR 下调至 2.75%", "explanation": [], "limitations": [],
+       "data": [{"item": "OPR", "value": "2.75%", "date": "2025-07-09", "source": "BNM", "url": ""},
+                {"item": "调整前 OPR", "value": "3.00%", "date": "2025-05-08", "source": "BNM", "url": ""},
+                {"item": "调整幅度", "value": "-0.25 个百分点", "date": "2025-07-09", "source": "由 BNM 计算", "url": ""},
+                {"item": "苹果 FY2024 营收", "value": "3,910.35 亿美元", "date": "FY2024", "source": "SEC", "url": ""}]}
+good = dict(opr, reply="7 月降了 25 个基点，从 3% 降到 2.75%。苹果营收大约 3910 亿美元。2023 年以来第一次动，开了 6 次会。")
+assert check_answer(good) == [], check_answer(good)
+print("  ✓ 25 个基点 = 0.25 个百分点、3% = 3.00%、3910 亿 ≈ 3,910.35 亿；年份和次数不检查")
+
+mixed = dict(opr, reply="现在是 2.75%。之前是 3.25%！其实降息对房贷有利。")
+errs = check_answer(mixed)
+assert len(errs) == 1 and "3.25%" in errs[0], errs
+notes = repair_answer(mixed)
+assert mixed["reply"] == "现在是 2.75%。其实降息对房贷有利。" and check_answer(mixed) == [], (mixed["reply"], notes)
+print("  ✓ reply 里 data 没有的数字：检查会抓到；repair 只删那一句")
+
+all_bad = dict(opr, reply="之前是 3.25%，再之前 3.5%。")
+repair_answer(all_bad)
+assert all_bad["reply"] == all_bad["answer"] and check_answer(all_bad) == [], all_bad["reply"]
+print("  ✓ reply 每句都不合格、删完是空的 → 用 answer 代替")
+
+chat_only = {"reply": "你好！想查利率、汇率或财报都可以问我。", "answer": "打招呼", "data": [],
+             "explanation": [], "limitations": []}
+assert check_answer(chat_only) == [] and repair_answer(chat_only) == []
+print("  ✓ 打招呼：data 是空的也合格")
+
+shown = render_answer(dict(good))
+assert shown.startswith("7 月降了 25 个基点") and "答案：OPR 下调至 2.75%" in shown, shown
+same = render_answer(dict(opr, reply="OPR 下调至 2.75%"))
+assert same.startswith("答案："), same
+print("  ✓ detail 最上面先显示 reply；reply 和 answer 一样时不重复")
+
+from main import short_text  # noqa: E402
+assert short_text(shown, good) == good["reply"]
+assert short_text("x", {"answer": "旧答案"}) == "旧答案"
+assert short_text("需要更多信息：哪个国家？", "需要更多信息：哪个国家？") == "需要更多信息：哪个国家？"
+print("  ✓ 屏幕只显示 reply；没有 reply 时显示 answer；反问照原样")
 
 print("\n=== 9. 入口程序 ===")
 import py_compile  # noqa: E402

@@ -22,7 +22,7 @@ from validation import validate_args  # noqa: E402
 
 CASES_FILE = Path(__file__).resolve().parent / "cases.json"
 
-CATEGORIES = {"基本查数", "回归题", "多步骤", "拒绝反问", "多轮追问", "读文件"}
+CATEGORIES = {"基本查数", "回归题", "多步骤", "拒绝反问", "多轮追问", "读文件", "聊天"}
 UNITS = {"%", "USD", "USD/oz", "count"}
 ID_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
@@ -37,6 +37,8 @@ CHECK_FIELDS = {
     "max_seconds": ["limit"],
     "clarification": [],
     "data_has_no_item": ["contains"],
+    "reply": ["max_chars"],
+    "reply_numbers_in_data": [],
 }
 # These only measure efficiency, not the answer; every case needs at least one check that is not one of these / 这些只看效率，不看答案；每题至少要有一项不是这些的检查
 EFFICIENCY_CHECKS = {"max_tool_calls", "max_call_input_tokens", "max_seconds"}
@@ -121,6 +123,8 @@ def check_structure(data):
                     errors.append(f"{cw} 必须是非空的文字列表")
             elif ctype == "tool_called" and c["tool"] not in TOOL_FUNCTIONS:
                 errors.append(f"{cw} 工具不存在: {c['tool']!r}")
+            elif ctype == "reply" and (not isinstance(c["max_chars"], int) or c["max_chars"] <= 0):
+                errors.append(f"{cw} max_chars 必须是 > 0 的整数")
             elif ctype in EFFICIENCY_CHECKS:
                 if not isinstance(c["limit"], int) or c["limit"] < 0:
                     errors.append(f"{cw} limit 必须是 >= 0 的整数")

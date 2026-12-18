@@ -137,4 +137,31 @@ expect("fedfunds_2024_03", r, False, "agent 中途停下，就算有数字也不
 assert answer_text(None) == "" and answer_text("纯文字") == "纯文字"
 print("  ✓ 答案是空的或纯文字时也能处理")
 
+# ========== 6. Chat reply / 聊天版回答 ==========
+print("\n=== 6. 聊天版回答（reply） ===")
+OPR_TOOL = [{"name": "get_opr_history", "args": {}}]
+opr_data = [row("OPR（2025-07-09 会议后）", "2.75%", "2025-07-09", "BNM"), row("调整幅度", "-0.25 个百分点", "2025-07-09", "BNM")]
+
+
+def chat(reply, data=None, **extra):
+    r = run("OPR 调到 2.75%", data=data, **extra)
+    if reply is not None:
+        r["answer"]["reply"] = reply
+    return r
+
+
+expect("chat_greeting", chat("你好！想查什么利率、汇率或公司财报都可以问我。"), True, "简短打招呼")
+expect("chat_greeting", chat(None), False, "没有 reply（现在的版本）")
+expect("chat_greeting", chat("你好" * 120), False, "reply 超过 200 字")
+expect("chat_greeting", chat("你好！", tool_calls=FRED_TOOL), False, "打招呼却去查工具")
+expect("chat_opr_reply", chat("7 月那次国行降了 25 个基点，OPR 从 3% 调到 2.75%。",
+                              data=opr_data + [row("调整前", "3.00%", "2025-07-09", "BNM")], tool_calls=OPR_TOOL),
+       True, "reply 的数字都在 data 里（3% = 3.00%，25 个基点 = 0.25 个百分点）")
+expect("chat_opr_reply", chat("国行把 OPR 调到 2.75%，之前是 3.25%。", data=opr_data, tool_calls=OPR_TOOL),
+       False, "reply 里的 3.25% 不在 data 里")
+expect("chat_opr_reply", chat("降到 2.75%，是 2020 年以来第一次，共 3 次会议没动。", data=opr_data, tool_calls=OPR_TOOL),
+       True, "年份和次数不检查")
+assert "聊天版" in answer_text({"answer": "a", "reply": "聊天版", "data": []})
+print("  ✓ 关键字检查也会看 reply")
+
 print("\n全部通过 ✅")

@@ -16,7 +16,8 @@ import re
 # Instructions for the model, placed in the system prompt (used by agent / system.md) / 放进 system prompt 给模型看的说明（之后在 agent / system.md 里使用）
 ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下：
 {
-  "answer": "一两句话直接回答问题",
+  "reply": "用聊天的语气回答用户，不超过 200 字",
+  "answer": "一两句话的正式结论",
   "data": [
     {"item": "数据名称", "value": "数值和单位", "date": "数据日期", "source": "FRED / SEC / BNM / Twelve Data", "url": "连结，没有就写空字符串"}
   ],
@@ -24,6 +25,10 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
   "limitations": ["数据的限制，例如日期、没查到的部分"]
 }
 规则：
+- reply 是用户在屏幕上看到的回答：用自然的口语，像跟朋友讨论一样。先直接回答，再补一两句重点或背景；不要列点、不要标题、不要"根据数据显示"这种报告腔。
+- reply 里的数字必须已经在 data 里，而且写法一样（data 写 2.75%，reply 也写 2.75%）；data 里没有的数字会被程序连同那一句删掉。
+- 打招呼、问概念、讨论原因时，data 可以是空列表，reply 直接用讲的回答。
+- answer 照样要写：一两句话的正式结论，给总结报告和 PPT 用。
 - data 里只能放工具返回的数字，不能凭记忆。由工具数字算出来的（涨跌幅、差额）也放进 data，source 写"由 XX 计算"。
 - data 的 value 只放数值和单位，例如 "125.53 美元"、"-14.01%"，不超过 40 个字；说明写在 item。
 - 文件里的事件也算数据：item 写文件和事件，例如 "8-K Item 5.02 CEO 辞任"，value 写最短的结果，例如 "辞任，即时生效"。
@@ -35,6 +40,7 @@ ANSWER_FORMAT_TEXT = """最终答案必须是一个 JSON 对象，格式如下�
 
 # Top-level field -> expected type / 顶层栏位 → 应该是什么类型
 TOP_FIELDS = {
+    "reply": str,
     "answer": str,
     "data": list,
     "explanation": list,
@@ -42,10 +48,21 @@ TOP_FIELDS = {
 }
 
 MAX_VALUE_CHARS = 40  # data.value holds only a number and unit; too long means the model stuffed a description in / data.value 只放数值和单位，太长代表模型把描述塞进来了
+MAX_REPLY_CHARS = 200  # reply is read on screen like a chat message / reply 是在屏幕上像聊天一样读的
 
 # Numbers checked in explanation: with a decimal point or % (e.g. 125.53, -14%); / explanation 里要检查的数字：有小数点的、或带 % 的（例如 125.53、-14%）；
 # integers like years, dates or "3 份文件" are not checked / 年份、日期、"3 份文件"这种整数不检查
 NUMBER_RE = re.compile(r"\d[\d,]*\.\d+%?|\d+%")
+
+# Numbers checked in reply: the above, plus integers with a money or rate unit (e.g. 3910 亿, 25 个基点); / reply 里要检查的数字：上面那些，再加上带金额或利率单位的整数（例如 3910 亿、25 个基点）；
+# years, dates and counts are still not checked / 年份、日期、件数一样不检查
+REPLY_NUMBER_RE = re.compile(
+    r"\d[\d,]*\.\d+%?|\d+%|\d[\d,]*(?=\s*(?:个?基点|个?百分点|万亿|亿|万|美元|令吉|trillion|billion|million))"
+)
+BASIS_POINT_RE = re.compile(r"\s*个?基点")
+
+# Split reply into sentences, keeping the punctuation / 把 reply 切成句子，保留标点
+SENTENCE_RE = re.compile(r"[^。！？!?；;\n]+[。！？!?；;\n]*")
 
 LABEL_BEFORE_RE = re.compile(r"(附件|Item|Exhibit|EX-)\s*$", re.IGNORECASE)
 
@@ -68,27 +85,57 @@ def _is_supported(n, data_numbers):
     return any(abs(abs(d) - abs(value)) <= tol + 1e-9 for d in data_numbers)
 
 
-def unsupported_numbers(obj):
-    """Numbers in explanation that are not in data: {explanation index: [numbers]}."""  # explanation 里不在 data 的数字：{第几项: [数字]}
-    if not (isinstance(obj.get("data"), list) and isinstance(obj.get("explanation"), list)):
-        return {}
+def _data_numbers(obj):
+    """Every number written in data (item, value, date)."""  # data 里写到的所有数字（item、value、date）
+    if not isinstance(obj.get("data"), list):
+        return None
     data_text = " ".join(
         f"{r.get('item', '')} {r.get('value', '')} {r.get('date', '')}"
         for r in obj["data"] if isinstance(r, dict)
     )
-    data_numbers = [_to_float(m.group()) for m in DATA_NUMBER_RE.finditer(data_text)]
+    return [_to_float(m.group()) for m in DATA_NUMBER_RE.finditer(data_text)]
+
+
+def _missing_numbers(text, data_numbers, pattern):
+    """Numbers in text (found by pattern) that are not in data."""  # 文字里（用 pattern 找到的）不在 data 的数字
+    missing = []
+    for m in pattern.finditer(text):
+        if LABEL_BEFORE_RE.search(text[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
+            continue
+        n = m.group()
+        if _is_supported(n, data_numbers):
+            continue
+        # 25 基点 = 0.25 个百分点: data may write it either way / 25 基点 = 0.25 个百分点：data 两种写法都可能
+        if BASIS_POINT_RE.match(text, m.end()) and _is_supported(f"{_to_float(n) / 100:.4f}", data_numbers):
+            continue
+        missing.append(n)
+    return missing
+
+
+def unsupported_numbers(obj):
+    """Numbers in explanation that are not in data: {explanation index: [numbers]}."""  # explanation 里不在 data 的数字：{第几项: [数字]}
+    data_numbers = _data_numbers(obj)
+    if data_numbers is None or not isinstance(obj.get("explanation"), list):
+        return {}
     result = {}
     for i, item in enumerate(obj["explanation"]):
-        if not isinstance(item, str):
-            continue
-        missing = []
-        for m in NUMBER_RE.finditer(item):
-            if LABEL_BEFORE_RE.search(item[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
-                continue
-            if not _is_supported(m.group(), data_numbers):
-                missing.append(m.group())
-        if missing:
+        if isinstance(item, str) and (missing := _missing_numbers(item, data_numbers, NUMBER_RE)):
             result[i] = missing
+    return result
+
+
+def unsupported_reply_numbers(obj):
+    """Sentences of reply with numbers not in data: [(sentence, [numbers])]."""  # reply 里含有 data 没有的数字的句子：[(句子, [数字])]
+    data_numbers = _data_numbers(obj)
+    reply = obj.get("reply")
+    if data_numbers is None or not isinstance(reply, str):
+        return []
+    if reply.strip() == str(obj.get("answer", "")).strip():  # reply copied from answer: same standard as answer, not checked / reply 是照抄 answer：和 answer 同一标准，不检查
+        return []
+    result = []
+    for m in SENTENCE_RE.finditer(reply):
+        if missing := _missing_numbers(m.group(), data_numbers, REPLY_NUMBER_RE):
+            result.append((m.group(), missing))
     return result
 
 
@@ -97,8 +144,10 @@ def repair_answer(obj):
 
     - data item without url: fill in an empty string
     - explanation sentence with numbers not in data: drop that sentence (explanation is the unverified section)
+    - reply missing: use answer
+    - reply sentence with numbers not in data: drop that sentence; if nothing is left, use answer
     Returns a list of notes on what was changed.
-    """  # 用程序修小问题，不退回重写（重写一次要 20 到 30 秒）：补空的 url；删掉含 data 没有数字的补充说明
+    """  # 用程序修小问题，不退回重写（重写一次要 20 到 30 秒）：补空的 url；删掉含 data 没有数字的补充说明；没有 reply 就用 answer；删掉 reply 里含 data 没有数字的句子
     notes = []
     if isinstance(obj.get("data"), list):
         for i, row in enumerate(obj["data"]):
@@ -110,6 +159,34 @@ def repair_answer(obj):
         obj["explanation"] = [x for i, x in enumerate(obj["explanation"]) if i not in bad]
         for i, missing in bad.items():
             notes.append(f"删掉 explanation[{i}]：数字 {missing} 不在 data 里")
+
+    has_answer = isinstance(obj.get("answer"), str) and obj["answer"].strip()
+    if not (isinstance(obj.get("reply"), str) and obj["reply"].strip()) and has_answer:
+        obj["reply"] = obj["answer"]
+        notes.append("没有 reply，用 answer 代替")
+    bad_sentences = unsupported_reply_numbers(obj)
+    if bad_sentences:
+        for sentence, missing in bad_sentences:
+            obj["reply"] = obj["reply"].replace(sentence, "", 1)
+            notes.append(f"删掉 reply 的一句：数字 {missing} 不在 data 里")
+        obj["reply"] = obj["reply"].strip()
+        if not obj["reply"] and has_answer:
+            obj["reply"] = obj["answer"]
+            notes.append("reply 删完是空的，用 answer 代替")
+
+    # reply too long: drop whole sentences from the end; keep at least the first sentence
+    # reply 太长：从最后一句开始整句删掉；至少留第一句
+    reply = obj.get("reply")
+    if isinstance(reply, str) and len(reply) > MAX_REPLY_CHARS:
+        sentences = [m.group() for m in SENTENCE_RE.finditer(reply)]
+        while len(sentences) > 1 and len("".join(sentences).strip()) > MAX_REPLY_CHARS:
+            sentences.pop()
+        trimmed = "".join(sentences).strip()
+        if trimmed.endswith(("；", ";", "，", ",")):  # Cut after a clause: end it as a full sentence / 删在分句后面：改成句号收尾
+            trimmed = trimmed[:-1] + "。"
+        if len(trimmed) < len(reply):
+            obj["reply"] = trimmed
+            notes.append(f"reply 太长（{len(reply)} 字），删掉后面几句，剩 {len(trimmed)} 字")
     return notes
 
 
@@ -150,6 +227,14 @@ def check_answer(obj):
 
     if isinstance(obj.get("answer"), str) and not obj["answer"].strip():
         errors.append("answer 不能是空的")
+
+    if isinstance(obj.get("reply"), str):
+        if not obj["reply"].strip():
+            errors.append("reply 不能是空的")
+        elif len(obj["reply"]) > MAX_REPLY_CHARS:
+            errors.append(f"reply 太长（{len(obj['reply'])} 字）：不超过 {MAX_REPLY_CHARS} 字，细节放 data 和 explanation")
+    for sentence, missing in unsupported_reply_numbers(obj):
+        errors.append(f"reply 里的数字 {missing} 不在 data 里：先把数字放进 data，或删掉这句「{sentence.strip()[:40]}」")
 
     # Each item in data / data 里的每一笔
     if isinstance(obj.get("data"), list):
@@ -193,7 +278,11 @@ def check_answer(obj):
 # ========== 3. Display / 显示 ==========
 def render_answer(obj):
     """Render a valid answer as readable text."""  # 把合格的答案整理成人看的文字。
-    lines = ["答案：" + obj["answer"], ""]
+    lines = []
+    reply = obj.get("reply", "")
+    if reply and reply.strip() != obj["answer"].strip():
+        lines += [reply, ""]
+    lines += ["答案：" + obj["answer"], ""]
 
     lines.append("📊 数据（来自工具）")
     if obj["data"]:

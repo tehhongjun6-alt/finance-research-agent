@@ -28,9 +28,9 @@ def ask(question, memory=None, verbose=False):
 
 
 def short_text(text, answer):
-    """Only the answer sentence; clarifications and errors are shown in full."""  # 只显示答案那一句；反问和出错照原样显示
+    """Only the chat reply; clarifications and errors are shown in full."""  # 只显示聊天版回答；反问和出错照原样显示
     if isinstance(answer, dict):
-        return "答案：" + answer["answer"]
+        return answer.get("reply") or answer["answer"]
     return text
 
 

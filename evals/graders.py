@@ -29,7 +29,7 @@ def answer_text(answer):
         return ""
     if isinstance(answer, str):
         return answer
-    parts = [str(answer.get("answer", ""))]
+    parts = [str(answer.get("answer", "")), str(answer.get("reply", ""))]
     for row in answer.get("data") or []:
         if isinstance(row, dict):
             parts += [str(row.get(k, "")) for k in ("item", "value", "date")]
@@ -189,7 +189,46 @@ def check_data_has_no_item(check, run, text):
     return True, "data 里没有这类项目"
 
 
+def check_reply(check, run, text):
+    answer = run.get("answer")
+    reply = answer.get("reply") if isinstance(answer, dict) else None
+    if not isinstance(reply, str) or not reply.strip():
+        return False, "没有聊天版回答（reply）"
+    if len(reply) > check["max_chars"]:
+        return False, f"reply 太长：{len(reply)} 字，上限 {check['max_chars']}"
+    return True, f"有 reply，{len(reply)} 字"
+
+
+def _same_number(a, b):
+    """Equal after rounding: allow 0.5% relative or 0.01 absolute, whichever is bigger."""  # 四舍五入后相等：容许 0.5% 相对误差或 0.01 绝对误差，取较大的
+    return abs(abs(a) - abs(b)) <= max(abs(b) * 0.005, 0.01)
+
+
+def check_reply_numbers_in_data(check, run, text):
+    # Money and percent numbers in reply must also be in data; years, dates and counts are not checked
+    # reply 里的金额和百分比必须也在 data 里；年份、日期、件数不检查
+    answer = run.get("answer")
+    if not isinstance(answer, dict) or not isinstance(answer.get("reply"), str):
+        return False, "没有 reply，无法检查"
+    data_text = " ".join(
+        " ".join(str(r.get(k, "")) for k in ("item", "value"))
+        for r in answer.get("data") or [] if isinstance(r, dict)
+    )
+    data_numbers = [(v, k) for v, k, _ in find_numbers(data_text)]
+    missing = []
+    for value, kind, raw in find_numbers(answer["reply"]):
+        if kind not in ("money", "percent"):
+            continue
+        if not any(k == kind and _same_number(value, d) for d, k in data_numbers):
+            missing.append(raw)
+    if missing:
+        return False, f"reply 里有 data 没有的数字：{missing}"
+    return True, "reply 里的金额和百分比都在 data 里"
+
+
 CHECKERS = {
+    "reply": check_reply,
+    "reply_numbers_in_data": check_reply_numbers_in_data,
     "number": check_number,
     "text_any": check_text_any,
     "text_none": check_text_none,
