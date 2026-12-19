@@ -123,6 +123,30 @@ for action, lang, confirmation in (
 assert bot.callbacks == ["callback-id", "callback-id"] and not asked
 print("  ✓ 两个按钮都能设置语言；拒绝未授权点击、群聊和无效按钮")
 
+bot, states = FakeBot(), {}
+with patch.object(bot, "answer_callback", side_effect=RuntimeError(
+    "Bad Request: query is too old and response timeout expired or query ID is invalid"
+)) as answer_callback:
+    for action, lang, message in (
+        ("lang:en", "en", "English selected."),
+        ("lang:zh", "zh", "已选择中文。"),
+    ):
+        assert tb.handle_update(callback(action), bot, states, fake_ask, allowed={ME})
+        assert states[ME].lang == lang and bot.sent[-1] == (ME, message)
+    assert answer_callback.call_count == 2 and not asked
+print("  ✓ Telegram 按钮确认过期时，语言仍切换并正常发送确认消息")
+
+bot, states = FakeBot(), {}
+assert not tb.handle_update(update("English", user=999), bot, states, fake_ask, allowed={ME})
+assert not states and not bot.sent
+assert tb.handle_update(update(" english "), bot, states, fake_ask, allowed={ME})
+assert states[ME].lang == "en" and bot.sent[-1][1] == "English selected."
+assert tb.handle_update(update("中文"), bot, states, fake_ask, allowed={ME})
+assert states[ME].lang == "zh" and bot.sent[-1][1] == "已选择中文。"
+assert tb.handle_update(update("English"), bot, states, fake_ask, allowed={ME})
+assert states[ME].lang == "en" and not asked and not states[ME].export_records
+print("  ✓ 输入 English 或中文也能切换语言，无需调用模型或添加聊天记录")
+
 # ========== 2. Memory and logs / 记忆和记录 ==========
 print("\n=== 2. 记忆和记录 ===")
 bot, states, asked[:] = FakeBot(), new_states(), []

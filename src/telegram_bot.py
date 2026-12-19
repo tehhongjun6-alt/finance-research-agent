@@ -33,6 +33,8 @@ MAX_MESSAGE_CHARS = 4096  # Telegram's limit for one message / Telegram 一则�
 POLL_SECONDS = 30  # How long one getUpdates call waits for a new message / 一次 getUpdates 最多等多久
 RETRY_SECONDS = 5  # Wait this long after a network error / 网络出错后等几秒再试
 
+TYPED_LANGUAGE = {"中文": "zh", "english": "en"}
+
 LANGUAGE_KEYBOARD = {
     "inline_keyboard": [[
         {"text": "中文", "callback_data": "lang:zh"},
@@ -48,8 +50,8 @@ EXPORT_COMMANDS = {
 
 BOT_TEXT = {
     "start": {
-        "zh": "你好！我是金融研究助手。请选择语言。",
-        "en": "Hi! I’m your financial research assistant. Please choose a language.",
+        "zh": "你好！我是金融研究助手。请点击按钮，或发送「中文」或「English」选择语言。",
+        "en": "Hi! I’m your financial research assistant. Tap a button or type English or 中文 to choose a language.",
     },
     "choose": {"zh": "请选择语言", "en": "Please choose a language"},
     "selected": {"zh": "已选择中文。", "en": "English selected."},
@@ -161,7 +163,7 @@ class TelegramBot:
                       timeout=60, files={"document": (path.name, document)})
 
     def answer_callback(self, callback_id):
-        self.call("answerCallbackQuery", {"callback_query_id": callback_id})
+        self.call("answerCallbackQuery", {"callback_query_id": callback_id}, timeout=5)
 
     def typing(self, chat_id):
         try:
@@ -275,7 +277,12 @@ def handle_update(update, bot, states, ask=ask_agent, allowed=None):
 
         state = states.setdefault(chat_id, ChatState())
         state.lang = data.split(":", 1)[1]
-        bot.answer_callback(callback_id)
+        try:
+            bot.answer_callback(callback_id)
+        except RuntimeError as e:
+            # An expired spinner must not suppress the language confirmation.
+            # 按钮的加载提示过期时，仍然要发送语言切换确认。
+            print(f"⚠ Telegram 按钮确认失败：{redact(str(e))}")
         bot.send(chat_id, bot_text("selected", state.lang))
         return True
 
@@ -294,6 +301,12 @@ def handle_update(update, bot, states, ask=ask_agent, allowed=None):
     text = (msg.get("text") or "").strip()
     if not text:
         bot.send(chat_id, bot_text("text_only", state.lang))
+        return True
+
+    lang = TYPED_LANGUAGE.get(text.casefold())
+    if lang is not None:
+        state.lang = lang
+        bot.send(chat_id, bot_text("selected", lang))
         return True
 
     # Commands, e.g. /new or /new@my_bot / 指令，例如 /new 或 /new@my_bot
