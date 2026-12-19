@@ -25,3 +25,7 @@ SEC_USER_AGENT = os.getenv("SEC_USER_AGENT", "")  # Required by SEC: name + emai
 TWELVE_DATA_API_KEY = os.getenv("TWELVE_DATA_API_KEY", "")  # Optional: without it stock prices are unavailable / 可选：没设置就查不了个股股价
 
 MAX_STEPS = int(os.getenv("MAX_STEPS", "10"))
+
+# Telegram bot (optional): token from @BotFather; only the listed user IDs may use it / Telegram 机器人（选填）：token 来自 @BotFather；只有名单里的用户 ID 能用
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_ALLOWED_IDS = {int(x) for x in os.getenv("TELEGRAM_ALLOWED_IDS", "").replace(" ", "").split(",") if x.isdigit()}

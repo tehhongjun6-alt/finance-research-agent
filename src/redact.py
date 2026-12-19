@@ -13,6 +13,7 @@ SECRETS = [
         config.FRED_API_KEY,
         config.TWELVE_DATA_API_KEY,
         config.SEC_USER_AGENT,
+        config.TELEGRAM_BOT_TOKEN,  # The token sits in every Telegram URL / token 在每个 Telegram 网址里
     ) if v
 ]
 
