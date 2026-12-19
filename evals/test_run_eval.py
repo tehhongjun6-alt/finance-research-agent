@@ -47,7 +47,7 @@ def fake_agent(question, memory=None):
     return "答案：5.33%", answer
 
 
-run_eval.run_agent = lambda q, m=None: (*fake_agent(q, m), [])  # run_agent returns 3 values / run_agent 回传 3 个值
+run_eval.run_agent = lambda q, m=None, lang="zh": (*fake_agent(q, m), [])  # run_agent returns 3 values / run_agent 回传 3 个值
 with tempfile.TemporaryDirectory() as d:
     run_eval.RESULTS_DIR = Path(d) / "results"
     run_eval.BASELINE_FILE = Path(d) / "baseline.json"
@@ -68,7 +68,18 @@ with tempfile.TemporaryDirectory() as d:
 
     r = results["clarify_which_rate"]
     assert r["run"]["clarification"] is True and r["passed"]
-    print("  ✓ 反问：判断成 clarification，那一题通过")
+    saved_agent = run_eval.run_agent
+    english_clarification = "Need more information: Which country?"
+    try:
+        run_eval.run_agent = lambda q, m=None, lang="zh": (english_clarification, english_clarification, [])
+        english_run = run_eval.run_case({"id": "english_clarification_test", "question": "Which rate?"})
+        assert english_run["clarification"] is True and english_run["error"] is None
+        run_eval.run_agent = lambda q, m=None, lang="zh": (english_clarification, None, [])
+        error_run = run_eval.run_case({"id": "english_error_test", "question": "Which rate?"})
+        assert error_run["clarification"] is False and error_run["error"] == english_clarification
+    finally:
+        run_eval.run_agent = saved_agent
+    print("  ✓ 中英文反问都识别为 clarification，出错靠返回值识别")
 
     r = results["aapl_fy2027_revenue"]
     assert r["run"]["error"].startswith("⛔") and not r["passed"]
@@ -101,6 +112,23 @@ with tempfile.TemporaryDirectory() as d:
     run_eval.RESULTS_DIR = Path(d) / "results"
     cases = {c["id"]: c for c in json.loads(run_eval.CASES_FILE.read_text(encoding="utf-8"))["cases"]}
 
+    language_calls = []
+
+    def language_agent(question, memory, *, lang):
+        language_calls.append((question, len(memory), lang))
+        return "The policy rate did not change.", {"reply": "The policy rate did not change."}, []
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        saved = run_eval.run_agent
+        run_eval.run_agent = language_agent
+        try:
+            case = cases["lang_en_followup"]
+            result = run_eval.run_case(case)
+        finally:
+            run_eval.run_agent = saved
+    assert result["error"] is None
+    assert language_calls == [(case["history"][0], 0, "en"), (case["question"], 1, "en")]
+
     r = run_eval.run_case(cases["followup_aapl_profit"])
     assert r["error"] is None and "937.36" in r["answer"]["answer"], r
     assert [c["name"] for c in r["tool_calls"]] == ["get_company_financials"]  # Only the last turn is recorded / 只记录最后一题
@@ -118,7 +146,7 @@ with tempfile.TemporaryDirectory() as d:
     saved_mem, saved_agent = run_eval.ShortMemory, run_eval.run_agent
     run_eval.ShortMemory = SpyMemory
     history_calls = [{"name": "get_company_financials", "args": {"cik": "AAPL"}, "error": None}]
-    run_eval.run_agent = lambda q, m=None: (*fake_agent(q, m), history_calls if "营收" in q else [])
+    run_eval.run_agent = lambda q, m=None, lang="zh": (*fake_agent(q, m), history_calls if "营收" in q else [])
     run_eval.run_case(cases["followup_aapl_profit"])
     assert made[0].turns[0]["tools"] == history_calls, made[0].turns[0]
     run_eval.ShortMemory, run_eval.run_agent = saved_mem, saved_agent
@@ -144,7 +172,7 @@ def flaky_agent(question, memory=None):
     return text, answer
 
 
-run_eval.run_agent = lambda q, m=None: (*flaky_agent(q, m), [])
+run_eval.run_agent = lambda q, m=None, lang="zh": (*flaky_agent(q, m), [])
 with tempfile.TemporaryDirectory() as d:
     run_eval.RESULTS_DIR = Path(d) / "results"
     out = io.StringIO()

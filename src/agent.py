@@ -3,10 +3,10 @@ import json
 from datetime import date
 from pathlib import Path
 
-from answer import ANSWER_FORMAT_TEXT, check_answer, parse_answer, render_answer, repair_answer
+from answer import ANSWER_FORMAT_TEXT, AnswerLanguageError, check_answer, parse_answer, render_answer, repair_answer
 from config import MAX_STEPS
 from llm import call_model
-from planner import make_plan, print_plan
+from planner import CLARIFICATION_PREFIX, make_plan, print_plan
 from tools import TOOLS, TOOL_FUNCTIONS
 import recorder
 from redact import redact
@@ -27,12 +27,39 @@ MAX_TOOL_FAILURES = 3
 MAX_ANSWER_RETRIES = 2
 
 
-def build_system_prompt():
+ANSWER_LANGUAGE_RULE = {
+    "zh": "无论用户用什么语言提问，reply、answer、explanation、limitations 都必须用中文，data 的 item 名称也用中文。",
+    "en": "Regardless of the language of the question, write reply, answer, explanation, limitations, and data item names in English.",
+}
+ANSWER_REWRITE = {
+    "zh": "你的最终答案格式不合格，请修正后重新输出完整的 JSON，不要加任何其他文字：",
+    "en": "Your final answer has formatting errors. Fix them and return the complete JSON without any other text:",
+}
+
+
+AGENT_ERROR_TEXT = {
+    "zh": {
+        "model": "⛔ 模型调用失败，已停止（第 {step} 轮）：{detail}",
+        "tool": "⛔ 工具 {name} 连续失败 {count} 次，已停止。\n最后一次错误：{detail}",
+        "limit": "⛔ 超过 {limit} 轮上限，强制停止。",
+        "format": "⚠ 答案格式不合格，以下是模型原文：",
+    },
+    "en": {
+        "model": "⛔ The model call failed at step {step}.",
+        "tool": "⛔ Stopped after tool {name} failed {count} times in a row.",
+        "limit": "⛔ Stopped after reaching the limit of {limit} steps.",
+        "format": "⚠ The answer format is invalid. Here is the original model output:",
+    },
+}
+
+
+def build_system_prompt(lang="zh"):
     # Use replace, not format: any { } in the prompt would break format / 用 replace 而不是 format：prompt 里如果有 { } 会让 format 出错
     return (
         SYSTEM_PROMPT
         .replace("{today}", date.today().isoformat())
         .replace("{answer_format}", ANSWER_FORMAT_TEXT)
+        .replace("{language_rule}", ANSWER_LANGUAGE_RULE[lang])
     )
 
 
@@ -118,7 +145,7 @@ def _run_tool(tool_call):
 
 
 @observe(as_type="agent", name="run_agent")
-def run_agent(question, memory=None):
+def run_agent(question, memory=None, lang="zh"):
     """Answer one question. / 回答一个问题。
 
     memory: short-term memory (memory.ShortMemory), optional. / memory：短期记忆（memory.ShortMemory），可以不传。
@@ -128,16 +155,16 @@ def run_agent(question, memory=None):
     工具调用记录：这一题调用过的工具 [{"name", "args", "error"}]，让记忆之后判断这一轮值不值得留。
     """
     calls = []
-    text, answer = _run_agent(question, memory, calls)
+    text, answer = _run_agent(question, memory, calls, lang)
     return text, answer, calls
 
 
-def _run_agent(question, memory, calls):
+def _run_agent(question, memory, calls, lang):
     """The body of run_agent; every tool call is appended to calls."""  # run_agent 的本体；每次工具调用都记进 calls
     # ---------- Phase 1: planning / 阶段 1：规划 ----------
     print("\n[规划] 拆解问题...")
     try:
-        plan = make_plan(question, memory.to_text() if memory else "")
+        plan = make_plan(question, memory.to_text() if memory else "", lang=lang)
     except Exception as e:
         # A planning failure is not fatal; skip planning and execute directly / 规划失败不致命，跳过规划直接执行
         print(f"  ⚠ 规划调用失败，跳过规划: {redact(str(e))}")
@@ -146,7 +173,7 @@ def _run_agent(question, memory, calls):
     if plan:
         print_plan(plan)
         if plan.get("needs_clarification"):
-            text = f"需要更多信息：{plan['clarification_question']}"
+            text = CLARIFICATION_PREFIX[lang] + plan["clarification_question"]
             return text, text  # Remember clarifications too; the user's next message may be the reply / 反问也要记，用户下一句可能就是在回答它
 
     user_content = question
@@ -157,11 +184,12 @@ def _run_agent(question, memory, calls):
         )
 
     # ---------- Phase 2: execution / 阶段 2：执行 ----------
-    messages = [{"role": "system", "content": build_system_prompt()}]
+    messages = [{"role": "system", "content": build_system_prompt(lang)}]
     if memory:
         messages += memory.to_messages()  # Earlier turns go before the new question / 前几轮的问答，放在新问题前面
     messages.append({"role": "user", "content": user_content})
 
+    error_text = AGENT_ERROR_TEXT[lang]
     failures = {}  # tool name -> consecutive failures / 工具名 → 连续失败次数
     answer_retries = 0  # How many times a malformed final answer was sent back / 最终答案格式不合格、退回重写的次数
 
@@ -174,7 +202,10 @@ def _run_agent(question, memory, calls):
         try:
             data = call_model(messages, TOOLS)
         except Exception as e:
-            return f"⛔ 模型调用失败，已停止（第 {step} 轮）：{redact(str(e))}", None
+            detail = redact(str(e))
+            if lang == "en":
+                print(f"  ⚠ Model call failed: {detail}")
+            return error_text["model"].format(step=step, detail=detail), None
 
         choice = data["choices"][0]
         message = choice["message"]
@@ -185,28 +216,34 @@ def _run_agent(question, memory, calls):
         if not message.get("tool_calls"):
             # 4b: the model gave a final answer; check its format first / 4b：模型交出最终答案，先检查格式
             answer, errors = parse_answer(message["content"])
+            original_reply = answer.get("reply") if answer is not None else None
             if not errors:
                 # Fix small problems in code first; only real format errors go back for a rewrite
                 # 先用程序修小问题；只有真正的格式错误才退回重写
                 for note in repair_answer(answer):
                     print(f"[第 {step} 轮] 🔧 {note}")
-                errors = check_answer(answer)
+                errors = check_answer(answer, lang=lang)
 
             if not errors:
                 print(f"[第 {step} 轮] 模型认为已经够了，答案格式合格，结束")
-                return render_answer(answer), answer
+                return render_answer(answer, lang=lang), answer
 
             # Malformed: send back for a rewrite, at most MAX_ANSWER_RETRIES times / 格式不合格：退回给模型重写，最多 MAX_ANSWER_RETRIES 次
             answer_retries += 1
             print(f"[第 {step} 轮] ⚠ 答案格式不合格（第 {answer_retries} 次）: {errors}")
             if answer_retries > MAX_ANSWER_RETRIES:
+                if all(isinstance(error, AnswerLanguageError) for error in errors):
+                    # Keep the original chat reply out of memory after a failed language check.
+                    # 语言检查失败后只显示原始聊天回复，不存入记忆。
+                    reply = original_reply if isinstance(original_reply, str) and original_reply.strip() else answer["reply"]
+                    return reply, None
                 # Still malformed after rewrites: return the raw text so the user at least sees the content / 重写还是不行，就直接给原文，至少用户看得到内容
                 raw = message["content"] or ""
-                return "⚠ 答案格式不合格，以下是模型原文：\n\n" + raw, raw
+                return error_text["format"] + "\n\n" + raw, raw
 
             messages.append({
                 "role": "user",
-                "content": "你的最终答案格式不合格，请修正后重新输出完整的 JSON，不要加任何其他文字：\n"
+                "content": ANSWER_REWRITE[lang] + "\n" + ANSWER_LANGUAGE_RULE[lang] + "\n"
                 + "\n".join(f"- {e}" for e in errors),
             })
             continue
@@ -229,10 +266,7 @@ def _run_agent(question, memory, calls):
             # Stop rule 2: the same tool failed too many times in a row / 停止条件 2：同一个工具连续失败太多次
             failures[name] = failures.get(name, 0) + 1
             if failures[name] >= MAX_TOOL_FAILURES:
-                return (
-                    f"⛔ 工具 {name} 连续失败 {failures[name]} 次，已停止。\n"
-                    f"最后一次错误：{error}"
-                ), None
+                return error_text["tool"].format(name=name, count=failures[name], detail=error), None
 
     # Stop rule 3: total round limit / 停止条件 3：总轮数上限
-    return f"⛔ 超过 {MAX_STEPS} 轮上限，强制停止。", None
+    return error_text["limit"].format(limit=MAX_STEPS), None

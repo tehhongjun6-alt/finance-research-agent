@@ -20,6 +20,8 @@ Usage: / 用法：
 """
 import re
 
+from answer import matches_language
+
 # ========== 1. Turn the answer into one block of text / 把答案变成一段文字 ==========
 
 
@@ -226,6 +228,22 @@ def check_reply_numbers_in_data(check, run, text):
     return True, "reply 里的金额和百分比都在 data 里"
 
 
+def check_reply_language(check, run, text):
+    """Check the user-facing reply or clarification body."""  # 检查聊天回复或反问正文的语言
+    answer = run.get("answer")
+    if isinstance(answer, dict):
+        reply = answer.get("reply")
+    elif run.get("clarification") and isinstance(answer, str):
+        reply = re.split(r"[:：]", answer, maxsplit=1)[-1]
+    else:
+        reply = None
+    if not isinstance(reply, str) or not reply.strip():
+        return False, "没有聊天回复或反问正文"
+    lang = run["lang"]
+    passed = matches_language(reply, lang)
+    return passed, f"回复符合 {lang} 的语言规则" if passed else f"回复不符合 {lang} 的语言规则"
+
+
 def check_reply_any(check, run, text):
     # 只看屏幕上的聊天版回答（reply），不看 data 等其他栏位
     """Only the chat reply shown on screen, not data or other fields."""
@@ -260,6 +278,7 @@ def check_memory_any(check, run, text):
 
 CHECKERS = {
     "reply_any": check_reply_any,
+    "reply_language": check_reply_language,
     "memory_any": check_memory_any,
     "reply": check_reply,
     "reply_numbers_in_data": check_reply_numbers_in_data,
@@ -280,6 +299,7 @@ CHECKERS = {
 
 def grade_case(case, run):
     """Run every check of one case. The case passes only if all checks pass."""  # 一题的所有检查都跑一遍。全部通过，这一题才算通过。
+    run = {**run, "lang": case.get("lang", "zh")}
     text = answer_text(run.get("answer"))
     results = []
     for check in case["checks"]:

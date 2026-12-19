@@ -17,6 +17,7 @@
 }
 
 规则：
+- {language_rule}
 - sub_questions 控制在 1 到 5 个。
 - tools 只能填上面列出的工具名；不需要工具的子问题填空列表。
 - depends_on 填这个子问题依赖的其他子问题 id；互不依赖的子问题可以同时进行。

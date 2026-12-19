@@ -35,6 +35,7 @@ from agent import run_agent  # noqa: E402
 from config import MODEL  # noqa: E402
 from graders import grade_case  # noqa: E402
 from memory import ShortMemory  # noqa: E402
+from planner import is_clarification  # noqa: E402
 from redact import redact  # noqa: E402
 from tracing import current_trace_id, flush, observe, update_span  # noqa: E402
 
@@ -73,6 +74,7 @@ def run_case(case):
     update_span(name=f"eval:{case['id']}")  # Makes the case easy to spot in Langfuse / 在 Langfuse 里一眼看出是哪一题
     # A fresh memory per case, like typing new in main.py; long-conversation cases lower the compression limits
     # 每题一个新的记忆，就像在 main.py 输入 new；长对话的题目会把压缩字数调小
+    lang = case.get("lang", "zh")
     memory = ShortMemory(**case.get("memory", {}))
     output = io.StringIO()
     error = None
@@ -82,7 +84,7 @@ def run_case(case):
     for q in case.get("history", []):
         try:
             with contextlib.redirect_stdout(output):
-                h_text, h_answer, h_calls = run_agent(q, memory)
+                h_text, h_answer, h_calls = run_agent(q, memory, lang=lang)
         except Exception as e:
             h_text, h_answer = f"程序出错：{redact(str(e))}", None
         history.append({"question": q, "answer": h_answer if h_answer is not None else h_text})
@@ -99,7 +101,7 @@ def run_case(case):
             raise _HistoryFailed()
         # The agent prints a lot; capture it into the result so the terminal shows one line per case / agent 平常会印很多过程，这里收起来存进结果，终端只印每题一行
         with contextlib.redirect_stdout(output):
-            text, answer, _ = run_agent(case["question"], memory)
+            text, answer, _ = run_agent(case["question"], memory, lang=lang)
     except _HistoryFailed:
         text, answer = "", None
     except Exception as e:
@@ -110,7 +112,7 @@ def run_case(case):
     # Classify the outcome from run_agent's return value / 照 run_agent 的返回值判断是哪一种结果
     clarification = False
     if error is None and not isinstance(answer, dict):
-        if text.startswith("需要更多信息"):
+        if answer == text and is_clarification(answer):
             clarification, answer = True, text
         else:
             error = text  # ⛔ stopped, or the answer format never passed / ⛔ 停止、或答案格式一直不合格

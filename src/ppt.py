@@ -25,8 +25,8 @@ from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 
-from report import REPORT_DIR, collect, load_log
-from slides import BIG_MOVE_PCT, ROWS_PER_PAGE, THEMES, fetch_prices, make_plan, tone
+from report import REPORT_DIR, collect, exportable_records, read_log_records
+from slides import BIG_MOVE_PCT, ROWS_PER_PAGE, SLIDE_LABELS, THEMES, fetch_prices, make_plan, tone
 
 W, H = Inches(13.333), Inches(7.5)  # 16:9
 FONT = "Microsoft YaHei"            # Available on Windows / Office; other computers fall back to another font / Windows / Office 都有；别的电脑没有会自动换字体
@@ -184,9 +184,9 @@ def header(slide, tag, title, ink, bg):
 
 
 # ========== Page types / 各种页面 ==========
-def cover(prs, n, plan, records):
+def cover(prs, n, plan, records, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    pill(slide, 0.9, 1.9, "金融研究 Agent", ink, bg, size=16, name="!!tag")
+    pill(slide, 0.9, 1.9, labels["brand"], ink, bg, size=16, name="!!tag")
     title = plan["title"]
     # Coloured "shadow text": an accent-colour layer first, then the main colour slightly offset on top / 彩色"阴影字"：先放一层强调色，再叠一层主色，错开一点
     text(slide, title, 60, accent, bold=True, box_args=(0.86, 2.56, 11.5, 1.6))
@@ -195,16 +195,16 @@ def cover(prs, n, plan, records):
         box(slide, 0.95 + k * 0.55, 4.25, 0.4, 0.14, fill=ink, radius=0.5)
     date = records[0].get("time", "")[:10]
     x = 0.9
-    for s in [date, f"共 {len(records)} 题", "SEC · FRED · Twelve Data"]:
+    for s in [date, labels["count"].format(count=len(records)), "SEC · FRED · Twelve Data"]:
         b = pill(slide, x, 4.75, s, WHITE, ink, size=14)
         b.line.color.rgb = ink
         b.line.width = Pt(2.5)
         x += b.width / 914400 + 0.2
 
 
-def highlights(prs, n, plan):
+def highlights(prs, n, plan, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, "一眼看懂", "关键数字", ink, bg)
+    header(slide, *labels["highlights"], ink, bg)
     hs = plan["highlights"]
     width = (11.6 - 0.5 * (len(hs) - 1)) / len(hs)
     for i, h in enumerate(hs):
@@ -223,9 +223,9 @@ def highlights(prs, n, plan):
         t_box.text_frame.word_wrap = False
 
 
-def points(prs, n, plan):
+def points(prs, n, plan, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, "重点整理", "这次聊了什么", ink, bg)
+    header(slide, *labels["points"], ink, bg)
     ps = plan["points"][:6]
     two_cols = len(ps) > 3
     col_w = 5.6 if two_cols else 11.4
@@ -238,9 +238,9 @@ def points(prs, n, plan):
         text(slide, p, 17, ink, box_args=(left + 1.0, top + 0.1, col_w - 1.15, 0.95), anchor=MSO_ANCHOR.MIDDLE)
 
 
-def timeline(prs, n, plan):
+def timeline(prs, n, plan, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, "时间轴", "发生了什么", ink, bg)
+    header(slide, *labels["timeline"], ink, bg)
     evs = sorted(plan["events"], key=lambda e: e["date"])
     box(slide, 0.9, 3.55, 11.5, 0.14, fill=ink, radius=0.5)
     step = 11.5 / len(evs)
@@ -255,17 +255,18 @@ def timeline(prs, n, plan):
         text(b, e["label"], 17, ink, bold=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
 
-def chart_page(prs, n, prices):
+def chart_page(prs, n, prices, labels):
     # 股价图：用 PowerPoint 原生图表（点开可以改颜色、看数据），大涨大跌的日子标出来。
     """Price chart: native PowerPoint chart (click to recolour or see data), with big up/down days marked."""
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, "走势图", f'{prices["ticker"]} 每日收盘价（{prices.get("currency") or "USD"}）', ink, bg)
+    chart_title = labels["chart_title"].format(ticker=prices["ticker"], currency=prices.get("currency") or "USD")
+    header(slide, labels["chart"], chart_title, ink, bg)
     card(slide, 0.85, 2.2, 11.6, 4.4, ink, accent, offset=0.15)
 
     ps = prices["prices"]
     data = CategoryChartData()
     data.categories = [p["date"][5:] for p in ps]
-    data.add_series("收盘价", [p["close"] for p in ps])
+    data.add_series(labels["close"], [p["close"] for p in ps])
     gf = slide.shapes.add_chart(XL_CHART_TYPE.LINE, Inches(1.05), Inches(2.35), Inches(11.2), Inches(4.1), data)
     chart = gf.chart
     chart.has_legend = False
@@ -305,13 +306,14 @@ def chart_page(prs, n, prices):
             run.font.color.rgb = color
 
     s = prices["summary"]
+    chart_note = labels["chart_note"].format(threshold=BIG_MOVE_PCT)
     text(slide, f'{s["start_date"]} {s["start_close"]} → {s["end_date"]} {s["end_close"]}（{s["change_pct"]:+.2f}%）'
-         f' · Twelve Data · 圆点 = 单日涨跌超过 {BIG_MOVE_PCT}%', 12, ink, bold=True, box_args=(0.85, 6.8, 11.6, 0.4))
+         f' · Twelve Data · {chart_note}', 12, ink, bold=True, box_args=(0.85, 6.8, 11.6, 0.4))
 
 
-def question(prs, n, i, r):
+def question(prs, n, i, r, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    pill(slide, 0.9, 0.7, f"第 {i} 题", ink, bg, name="!!tag")
+    pill(slide, 0.9, 0.7, labels["question"].format(number=i), ink, bg, name="!!tag")
     q = r["question"]
     q_w = min(9.0, 1.2 + 0.3 * len(q))
     b = box(slide, 12.4 - q_w, 1.5, q_w, 0.95, fill=ink, radius=0.4)
@@ -324,9 +326,9 @@ def question(prs, n, i, r):
     text(slide, ans, size, ink, box_args=(1.1, 3.6, 9.6, 3.1))
 
 
-def data_page(prs, n, rows, k, total):
+def data_page(prs, n, rows, k, total, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, f"数据 {k}/{total}", "来自工具的原始数字", ink, bg)
+    header(slide, labels["data_page"].format(number=k, total=total), labels["data"], ink, bg)
     for j, d in enumerate(rows):
         top = 2.25 + j * 0.62
         fill = WHITE if j % 2 == 0 else RGBColor(0xFF, 0xF8, 0xE7)
@@ -338,10 +340,10 @@ def data_page(prs, n, rows, k, total):
         text(src, str(d.get("source", ""))[:12], 9, bg, bold=True, align=PP_ALIGN.CENTER, anchor=MSO_ANCHOR.MIDDLE)
 
 
-def notes_page(prs, n, links, limitations):
+def notes_page(prs, n, links, limitations, labels):
     slide, ink, accent, bg = new_slide(prs, n)
-    header(slide, "备注", "来源与限制", ink, bg)
-    cols = [("来源连结", [f"{item}：{url}" for item, _, url in links]), ("数据限制", limitations)]
+    header(slide, *labels["notes"], ink, bg)
+    cols = [(labels["links"], [f"{item}: {url}" for item, _, url in links]), (labels["limitations"], limitations)]
     cols = [c for c in cols if c[1]]
     width = 11.6 if len(cols) == 1 else 5.6
     for i, (title, items) in enumerate(cols):
@@ -351,57 +353,62 @@ def notes_page(prs, n, links, limitations):
         body = sum(len(x) for x in items)
         size = 11 if body < 700 else 9 if body < 1200 else 8
         text(slide, [f"• {x}" for x in items], size, ink, box_args=(left + 0.15, 2.8, width - 0.3, 3.8))
-    text(slide, "以上为资料整理，不构成投资建议。", 13, ink, bold=True, box_args=(0.85, 6.85, 11.6, 0.4))
+    text(slide, labels["disclaimer"], 13, ink, bold=True, box_args=(0.85, 6.85, 11.6, 0.4))
 
 
 # ========== Putting it together / 组起来 ==========
-def build_ppt(records, plan, prices):
+def build_ppt(records, plan, prices, lang="zh"):
+    labels = SLIDE_LABELS[lang]
     data, links, limitations = collect(records)
     prs = Presentation()
     prs.slide_width, prs.slide_height = W, H
 
     n = 0
-    cover(prs, n, plan, records)
+    cover(prs, n, plan, records, labels)
     if plan["highlights"]:
         n += 1
-        highlights(prs, n, plan)
+        highlights(prs, n, plan, labels)
     n += 1
-    points(prs, n, plan)
+    points(prs, n, plan, labels)
     if plan["events"]:
         n += 1
-        timeline(prs, n, plan)
+        timeline(prs, n, plan, labels)
     if prices:
         n += 1
-        chart_page(prs, n, prices)
+        chart_page(prs, n, prices, labels)
     for i, r in enumerate(records, 1):
         n += 1
-        question(prs, n, i, r)
+        question(prs, n, i, r, labels)
     chunks = [data[k:k + ROWS_PER_PAGE] for k in range(0, len(data), ROWS_PER_PAGE)]
     for k, chunk in enumerate(chunks, 1):
         n += 1
-        data_page(prs, n, chunk, k, len(chunks))
+        data_page(prs, n, chunk, k, len(chunks), labels)
     if links or limitations:
         n += 1
-        notes_page(prs, n, links, limitations)
+        notes_page(prs, n, links, limitations, labels)
     return prs
 
 
 def make_ppt(log_path, report_dir=REPORT_DIR):
-    # 读一份对话记录 → 写一份 .pptx，返回路径；没有可用内容就返回 None。
-    """Read one conversation log -> write one .pptx and return its path; returns None if there is no usable content."""
+    """Generate a PowerPoint deck from a saved conversation."""  # 从已保存的对话生成PowerPoint 简报
     log_path = Path(log_path)
-    records = load_log(log_path)
+    out = Path(report_dir) / f"{log_path.stem}_简报.pptx"
+    return make_ppt_from_records(read_log_records(log_path), out)
+
+
+def make_ppt_from_records(records, output_path, *, lang="zh"):
+    """Write a PowerPoint deck from conversation records, if there are usable turns."""  # 有可用问答时，从对话记录生成PowerPoint 简报
+    records = exportable_records(records)
     if not records:
         return None
 
     data, _, _ = collect(records)
-    plan, _ = make_plan(records, data)
+    plan, _ = make_plan(records, data, lang=lang)
     prices = fetch_prices(plan["chart"])
 
-    report_dir = Path(report_dir)
-    report_dir.mkdir(exist_ok=True)
-    out = report_dir / f"{log_path.stem}_简报.pptx"
-    build_ppt(records, plan, prices).save(out)
+    out = Path(output_path)
+    out.parent.mkdir(exist_ok=True)
+    build_ppt(records, plan, prices, lang=lang).save(out)
     return out
 
 

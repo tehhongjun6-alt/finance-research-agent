@@ -9,6 +9,20 @@ from tools import TOOLS, TOOL_FUNCTIONS
 from tracing import observe
 
 PLANNER_PROMPT = (Path(__file__).parent / "prompts" / "planner.md").read_text(encoding="utf-8")
+CLARIFICATION_LANGUAGE_RULE = {
+    "zh": "无论用户用什么语言提问，clarification_question 必须用中文。",
+    "en": "Regardless of the language of the question, write clarification_question in English.",
+}
+
+
+CLARIFICATION_PREFIX = {"zh": "需要更多信息：", "en": "Need more information: "}
+
+
+def is_clarification(text):
+    """Recognize the current prefixes and the prefix used by older Chinese logs."""  # 识别两种语言的前缀及旧中文记录
+    return isinstance(text, str) and text.startswith((
+        CLARIFICATION_PREFIX["zh"].rstrip("："), CLARIFICATION_PREFIX["en"].rstrip(),
+    ))
 
 
 def tool_list_text():
@@ -67,13 +81,14 @@ def validate_plan(plan):
 
 
 @observe(as_type="chain", name="planner")
-def make_plan(question, history_text=""):
+def make_plan(question, history_text="", lang="zh"):
     # history_text：短期记忆转成的文字（memory.to_text()），用来补完整"那利润呢？"这类追问。
     """history_text: short-term memory as text (memory.to_text()), used to complete follow-ups like "那利润呢？"."""
     prompt = (
         PLANNER_PROMPT
         .replace("{today}", date.today().isoformat())
         .replace("{tool_list}", tool_list_text())
+        .replace("{language_rule}", CLARIFICATION_LANGUAGE_RULE[lang])
         .replace("{history}", history_text or "（没有之前的对话）")
     )
     messages = [

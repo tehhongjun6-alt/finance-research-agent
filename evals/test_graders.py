@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from graders import answer_text, find_numbers, grade_case  # noqa: E402
@@ -23,6 +24,19 @@ def run(answer_str="", data=None, explanation=None, limitations=None, **extra):
             "seconds": 30.0, "error": None}
     base.update(extra)
     return base
+
+
+for case_id, reply, passed in (
+    ("lang_en_zh_question", "The policy rate was unchanged.", True),
+    ("lang_zh_en_question", "政策利率维持不变。", True),
+    ("lang_en_followup", "政策利率维持不变。", False),
+):
+    assert grade_case(CASES[case_id], run(answer={"reply": reply}))["passed"] is passed
+clarify = CASES["lang_en_clarify"]
+for body, passed in (("Which interest rate do you mean?", True), ("你问哪种利率？", False)):
+    result = grade_case(clarify, run(answer="Need more information: " + body, clarification=True))
+    assert result["passed"] is passed
+assert not grade_case(clarify, run(answer="Need more information: ", clarification=True))["passed"]
 
 
 def row(item, value, date="", source="SEC"):

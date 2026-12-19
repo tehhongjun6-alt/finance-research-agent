@@ -924,6 +924,60 @@
           "tool": "get_company_financials"
         }
       ]
+    },
+    {
+      "id": "lang_en_zh_question",
+      "category": "聊天",
+      "lang": "en",
+      "question": "马来西亚目前的 OPR 是多少？",
+      "why": "用中文提问并指定英文回答。",
+      "checks": [
+        {
+          "type": "reply_language"
+        }
+      ]
+    },
+    {
+      "id": "lang_zh_en_question",
+      "category": "聊天",
+      "lang": "zh",
+      "question": "What is Malaysia’s current OPR?",
+      "why": "用英文提问并指定中文回答。",
+      "checks": [
+        {
+          "type": "reply_language"
+        }
+      ]
+    },
+    {
+      "id": "lang_en_followup",
+      "category": "聊天",
+      "lang": "en",
+      "question": "刚才说的利率是从哪一天开始生效的？",
+      "why": "用中文追问前一轮的 OPR，回复仍应使用英文。",
+      "history": [
+        "马来西亚目前的 OPR 是多少？"
+      ],
+      "checks": [
+        {
+          "type": "reply_language"
+        }
+      ]
+    },
+    {
+      "id": "lang_en_clarify",
+      "category": "聊天",
+      "lang": "en",
+      "question": "利率是多少？",
+      "why": "缺少利率种类时应先用英文反问。",
+      "checks": [
+        {
+          "type": "clarification"
+        },
+        {
+          "type": "reply_language"
+        }
+      ]
     }
   ]
 }

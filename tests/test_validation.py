@@ -81,7 +81,7 @@ GOOD_ANSWER = json.dumps({
     "limitations": [],
 }, ensure_ascii=False)
 
-agent.make_plan = lambda q, h="": None  # Skip planning; test only the execution phase / 跳过规划，只测执行阶段
+agent.make_plan = lambda q, h="", lang="zh": None  # Skip planning; test only the execution phase / 跳过规划，只测执行阶段
 
 print("\n=== 2. 停止规则 ===")
 
@@ -111,6 +111,91 @@ result, _, _ = agent.run_agent("测试")
 assert "📊 数据（来自工具）" in result and "💬 模型补充说明" in result, result
 print("  ✓ 格式不合格会退回，改好后正常显示")
 
+english_calls = []
+english_answer = {"reply": "Let’s talk about interest rates.", "answer": "This is an overview of interest rates.",
+                  "data": [], "explanation": [], "limitations": []}
+english_replies = iter([final_reply("Not JSON"), final_reply(json.dumps(english_answer))])
+
+
+def english_model(messages, tools=None):
+    english_calls.append(list(messages))
+    return next(english_replies)
+
+
+agent.call_model = english_model
+agent.run_agent("请解释利率", lang="en")
+assert agent.ANSWER_LANGUAGE_RULE["en"] in english_calls[0][0]["content"]
+assert "{language_rule}" not in english_calls[0][0]["content"]
+assert "return the complete JSON" in english_calls[1][-1]["content"]
+assert agent.ANSWER_LANGUAGE_RULE["en"] in english_calls[1][-1]["content"]
+
+from answer import AnswerLanguageError, check_answer, matches_language  # noqa: E402
+
+zh_answer = dict(english_answer, reply="我们来聊聊利率。", answer="这里解释利率的含义。")
+assert check_answer(english_answer, lang="en") == []
+assert check_answer(zh_answer) == []
+errors = check_answer(dict(english_answer, reply=zh_answer["reply"]), lang="en")
+assert len(errors) == 1 and isinstance(errors[0], AnswerLanguageError)
+assert "reply must be in English" in errors[0] and "complete JSON" in errors[0]
+errors = check_answer(dict(zh_answer, answer=english_answer["answer"]), lang="zh")
+assert len(errors) == 1 and "answer 必须用中文" in errors[0] and "完整的 JSON" in errors[0]
+numeric_reply = dict(english_answer, reply="2.75%", data=json.loads(GOOD_ANSWER)["data"])
+assert check_answer(numeric_reply, lang="en") == []
+assert matches_language("中" + "a" * 20, "en") and not matches_language("中" + "a" * 19, "en")
+assert matches_language("中文汉字" + "a" * 6, "zh") and not matches_language("中文汉" + "a" * 7, "zh")
+assert matches_language("ABCD 123。", "zh") and not matches_language("ABCDE", "zh")
+assert matches_language("这是一个网址。https://example.com/a-very-long-url", "zh")
+assert matches_language("Read this page: https://example.com/中文网址", "en")
+print("  ✓ 按栏位检查中英文比例，边界、数字和网址按规则处理")
+
+wrong_language = final_reply(json.dumps(zh_answer, ensure_ascii=False))
+english_calls.clear()
+english_replies = iter([wrong_language, final_reply(json.dumps(english_answer))])
+agent.call_model = english_model
+text, answer, tools = agent.run_agent("请解释利率", lang="en")
+assert answer == english_answer and len(english_calls) == 2 and not tools
+assert "Answer: " + english_answer["answer"] in text
+assert "📊 Data (from tools)\n- None" in text
+assert "reply must be in English" in english_calls[-1][-1]["content"]
+
+original_reply = "是 2.75%。" + zh_answer["reply"]
+repaired_wrong_language = dict(zh_answer, reply=original_reply)
+english_calls.clear()
+english_replies = iter([final_reply(json.dumps(repaired_wrong_language, ensure_ascii=False))]
+                       * (agent.MAX_ANSWER_RETRIES + 1))
+text, answer, tools = agent.run_agent("请解释利率", lang="en")
+assert len(english_calls) == agent.MAX_ANSWER_RETRIES + 1
+assert text == original_reply and answer is None and not tools
+print("  ✓ 语言不符会重写；重写耗尽只显示原始 reply，失败答案不存入记忆")
+
+import planner  # noqa: E402
+
+planner_prompts = []
+
+
+def clarification_model(messages, **kwargs):
+    prompt = messages[0]["content"]
+    planner_prompts.append(prompt)
+    language = "en" if planner.CLARIFICATION_LANGUAGE_RULE["en"] in prompt else "zh"
+    question = {"en": "Which interest rate do you mean?", "zh": "你指的是哪种利率？"}[language]
+    return final_reply(json.dumps({
+        "goal": "Clarify the rate",
+        "needs_clarification": True,
+        "clarification_question": question,
+    }, ensure_ascii=False))
+
+
+saved_planner, saved_model = agent.make_plan, planner.call_model
+agent.make_plan, planner.call_model = planner.make_plan, clarification_model
+try:
+    for lang, question in (("en", "Which interest rate do you mean?"), ("zh", "你指的是哪种利率？")):
+        text, answer, tools = agent.run_agent("利率是多少？", lang=lang)
+        assert text == answer == planner.CLARIFICATION_PREFIX[lang] + question and not tools
+        assert planner.CLARIFICATION_LANGUAGE_RULE[lang] in planner_prompts[-1]
+        assert "{language_rule}" not in planner_prompts[-1]
+finally:
+    agent.make_plan, planner.call_model = saved_planner, saved_model
+
 # 3b. Never valid -> gives up after 2 send-backs, shows the raw text / 3b. 一直不合格 → 退回 2 次后放弃，显示原文
 agent.call_model = fake_model([final_reply("OPR 是 2.75%")] * 3)
 result, _, _ = agent.run_agent("测试")
@@ -121,10 +206,13 @@ print("  ✓ 一直不合格就停止，显示原文")
 agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])
 result, _, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
-print("  ✓ 模型调用失败就停止")
+agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])
+text, answer, _ = agent.run_agent("测试", lang="en")
+assert text == "⛔ The model call failed at step 1." and answer is None
+print("  ✓ 模型调用失败就停止，中英文各用对应的提示")
 
 # 2d. Planning phase broken too -> skip planning, stop during execution / 2d. 规划阶段也坏掉 → 跳过规划，进入执行后停止
-def broken_plan(q, h=""):
+def broken_plan(q, h="", lang="zh"):
     raise RuntimeError("timeout")
 agent.make_plan = broken_plan
 agent.call_model = fake_model([RuntimeError("timeout")])
@@ -140,8 +228,9 @@ memory.add("苹果 2024 营收多少？", json.loads(GOOD_ANSWER))
 
 # Record what the planner and the model each received / 记录 planner 和模型各自收到了什么
 seen = {}
-def spy_plan(q, history_text=""):
+def spy_plan(q, history_text="", lang="zh"):
     seen["history"] = history_text
+    seen["lang"] = lang
     return None
 def spy_model(messages, tools=None, response_format=None):
     seen["messages"] = list(messages)  # Store a copy: the agent keeps appending to the same list later / 存副本：agent 之后还会往同一个清单加东西
@@ -152,6 +241,7 @@ agent.call_model = spy_model
 text, answer, _ = agent.run_agent("那利润呢？", memory)
 
 assert "苹果 2024 营收多少？" in seen["history"], seen["history"]
+assert seen["lang"] == "zh" and "必须用中文" in seen["messages"][0]["content"]
 print("  ✓ planner 看得到之前的对话")
 
 roles = [m["role"] for m in seen["messages"]]
@@ -415,7 +505,7 @@ print("  ✓ 反问这类普通文字照原样存")
 
 import tempfile  # noqa: E402
 import time  # noqa: E402
-from log import ConversationLog  # noqa: E402
+from log import ConversationLog, conversation_record  # noqa: E402
 with tempfile.TemporaryDirectory() as d:
     log = ConversationLog(d)
     p1 = log.add("英伟达怎么了？", full, "显示文字")
@@ -478,6 +568,7 @@ with tempfile.TemporaryDirectory() as d:
     chat = ConversationLog(Path(d) / "logs3")
     chat.add("你好！", {"answer": "你好，我是金融研究助手", "data": [], "explanation": [], "limitations": []}, "显示")
     chat.add("那利润呢？", "需要更多信息：请问是哪一家公司？", "显示")
+    chat.add("What was the profit?", "Need more information: Which company?", "Displayed")
     chat.add("苹果的", full, "显示")
     chat.add("谢谢~", "不客气", "显示")
     kept = [r["question"] for r in report.load_log(chat.path)]
@@ -646,6 +737,14 @@ chat_only = {"reply": "你好！想查利率、汇率或财报都可以问我。
 assert check_answer(chat_only) == [] and repair_answer(chat_only) == []
 print("  ✓ 打招呼：data 是空的也合格")
 
+english_detail = render_answer(dict(
+    english_answer,
+    data=[{"item": "Policy rate", "value": "2.75%", "date": "July", "source": "BNM", "url": ""}],
+    explanation=["This is a policy rate."],
+    limitations=["Only the latest release is shown."],
+), lang="en")
+assert "- Policy rate: 2.75% (July, BNM)" in english_detail
+assert "💬 Model commentary" in english_detail and "⚠ Data limitations" in english_detail
 shown = render_answer(dict(good))
 assert shown.startswith("7 月降了 25 个基点") and "答案：OPR 下调至 2.75%" in shown, shown
 same = render_answer(dict(opr, reply="OPR 下调至 2.75%"))
@@ -682,22 +781,25 @@ class KeepMemory(ShortMemory):
         mems.append(self)
 
 
-class NoLog:
-    path = None
-
-    def add(self, *a, **k):
-        return None
-
-    def new_file(self):
-        pass
+with tempfile.TemporaryDirectory() as directory:
+    paused_dir = Path(directory) / "paused"
+    paused = ConversationLog(paused_dir, enabled=False)
+    assert paused.add("问题", "答案", "显示") is None
+    paused.new_file()
+    assert paused.path is None and not paused_dir.exists()
 
 
-typed = iter(["苹果营收多少？", "new", "exit"])
+def paused_log(*, enabled):
+    assert enabled is False
+    return ConversationLog(enabled=enabled)
+
+
+typed = iter(["苹果营收多少？", "summary", "new", "exit"])
 saved = (main_mod.ShortMemory, main_mod.ConversationLog, main_mod.ask, main_mod.require_model_config, builtins.input, sys.argv)
-main_mod.ShortMemory, main_mod.ConversationLog = KeepMemory, NoLog
+main_mod.ShortMemory, main_mod.ConversationLog = KeepMemory, paused_log
 main_mod.require_model_config = lambda: None
 builtins.input = lambda prompt="": next(typed)
-sys.argv = ["main.py"]
+sys.argv = ["main.py", "--verbose"]
 
 
 def fake_ask(q, memory=None, verbose=False):
@@ -712,6 +814,8 @@ with contextlib.redirect_stdout(io.StringIO()) as out:
 m = mems[0]
 assert m.pinned == "" and m.summary == "" and m.turns == [], (m.pinned, m.summary, m.turns)
 assert "包括重点和偏好" in out.getvalue()
+assert "记录：已暂停" in out.getvalue()
+assert "对话记录已暂停，无法从当前聊天生成总结或简报。" in out.getvalue()
 print("  ✓ 输入 new：固定区、重点区、最近对话全部清空")
 
 print("\n=== 9. 入口程序 ===")
@@ -729,7 +833,7 @@ with tempfile.TemporaryDirectory() as d:
     log = ConversationLog(Path(d) / "logs")
     log.add("英伟达怎么了？", dict(full, data=data7), "显示")
     # No model, no network: skeleton and prices are both fake / 不调用模型、不上网：骨架和股价都用假的
-    ppt.make_plan = lambda records, data: ({
+    ppt.make_plan = lambda records, data, lang="zh": ({
         "title": "英伟达", "points": ["11/20 收 125.53"],
         "highlights": [{"label": "最低收盘", "value": "125.53"}],
         "chart": {"ticker": "NVDA", "start_date": "2026-11-18", "end_date": "2026-11-23"},
@@ -761,6 +865,45 @@ with tempfile.TemporaryDirectory() as d:
     assert ppt.make_ppt(log2.path, Path(d) / "reports") is None
     print("  ✓ 没有成功的问答就不生成")
 
+
+# Export the same in-memory records to all three formats without creating a log file.
+# 用同一组内存问答导出三种格式，过程不生成日志文件。
+from unittest.mock import patch  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    output_dir = Path(d) / "exports"
+    question = "英伟达近期表现如何？"
+    skipped = [
+        conversation_record("你好", full, "你好"),
+        conversation_record("你指哪一只？", "Need more information: Which stock?", "Clarification"),
+        conversation_record("失败的问题", None, "失败"),
+    ]
+    records = skipped + [conversation_record(question, dict(full, data=data7), "显示")]
+    exporters = (
+        (report.make_report_from_records, output_dir / "report.md"),
+        (slides.make_slides_from_records, output_dir / "slides.html"),
+        (ppt.make_ppt_from_records, output_dir / "deck.pptx"),
+    )
+    for export, path in exporters:
+        assert export([], path) is None and export(skipped, path) is None
+    assert not output_dir.exists()
+
+    with (
+        patch.object(report, "make_points", return_value=({"title": "英伟达", "points": ["近期表现"]}, False)),
+        patch.object(slides, "make_plan", side_effect=ppt.make_plan),
+        patch.object(slides, "fetch_prices", side_effect=ppt.fetch_prices),
+    ):
+        for export, path in exporters:
+            assert export(records, path) == path and path.is_file()
+
+    markdown = (output_dir / "report.md").read_text(encoding="utf-8")
+    html = (output_dir / "slides.html").read_text(encoding="utf-8")
+    deck = Presentation(output_dir / "deck.pptx")
+    deck_text = " ".join(sh.text_frame.text for sl in deck.slides for sh in sl.shapes if sh.has_text_frame)
+    for content in (markdown, html, deck_text):
+        assert question in content and "失败的问题" not in content and "Which stock?" not in content
+    assert sorted(path.name for path in Path(d).rglob("*") if path.is_file()) == ["deck.pptx", "report.md", "slides.html"]
+    print("  ✓ 内存问答可生成 Markdown、HTML 和 PPT，无可用问答时不生成文件")
 
 # ========== 11. Tool output caps / 工具输出上限 ==========
 print("\n=== 11. 工具输出上限 ===")

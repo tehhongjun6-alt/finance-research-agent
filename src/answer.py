@@ -238,7 +238,32 @@ def parse_answer(text):
 
 
 # ========== 2. Check / 检查 ==========
-def check_answer(obj):
+LANGUAGE_URL_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"'()\[\]。，！？；、]+", re.IGNORECASE)
+HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f\U00030000-\U000323af]")
+ENGLISH_LETTER_RE = re.compile(r"[A-Za-z]")
+LANGUAGE_ERROR_TEXT = {
+    "zh": "{field} 必须用中文，请用中文重写完整的 JSON。",
+    "en": "{field} must be in English. Rewrite the complete JSON in English.",
+}
+
+
+class AnswerLanguageError(str):
+    """A language mismatch that can be identified without reading the error text."""  # 无需解析错误提示即可识别的语言错误
+
+
+def matches_language(text, lang):
+    """Check the Han character share among Han characters and English letters."""  # 检查汉字占汉字和英文字母总数的比例
+    text = LANGUAGE_URL_RE.sub("", text)
+    chinese = len(HAN_RE.findall(text))
+    total = chinese + len(ENGLISH_LETTER_RE.findall(text))
+    if total < 5:
+        return True
+    if lang == "en":
+        return chinese * 100 < total * 5
+    return chinese * 100 > total * 30
+
+
+def check_answer(obj, lang="zh"):
     """Check the answer format; returns a list of errors (empty list = valid)."""  # 检查答案格式，返回错误列表（空列表 = 合格）。
     errors = []
 
@@ -296,34 +321,60 @@ def check_answer(obj):
                 if not isinstance(item, str):
                     errors.append(f"{field}[{i}] 应该是文字")
 
+    for field in ("reply", "answer"):
+        text = obj.get(field)
+        if isinstance(text, str) and not matches_language(text, lang):
+            errors.append(AnswerLanguageError(LANGUAGE_ERROR_TEXT[lang].format(field=field)))
+
     return errors
 
 
 # ========== 3. Display / 显示 ==========
-def render_answer(obj):
-    """Render a valid answer as readable text."""  # 把合格的答案整理成人看的文字。
+ANSWER_DISPLAY = {
+    "zh": {
+        "answer": "答案：",
+        "data": "📊 数据（来自工具）",
+        "row": "- {item}：{value}（{date}，{source}）",
+        "empty": "- 无",
+        "explanation": "💬 模型补充说明（未经工具核实，请自行判断）",
+        "limitations": "⚠ 数据限制",
+    },
+    "en": {
+        "answer": "Answer: ",
+        "data": "📊 Data (from tools)",
+        "row": "- {item}: {value} ({date}, {source})",
+        "empty": "- None",
+        "explanation": "💬 Model commentary (not verified by tools; use your judgment)",
+        "limitations": "⚠ Data limitations",
+    },
+}
+
+
+def render_answer(obj, lang="zh"):
+    """Render a valid answer as readable text in the selected language."""  # 用选定语言整理出可读的答案。
+    labels = ANSWER_DISPLAY[lang]
     lines = []
     reply = obj.get("reply", "")
     if reply and reply.strip() != obj["answer"].strip():
         lines += [reply, ""]
-    lines += ["答案：" + obj["answer"], ""]
+    lines += [labels["answer"] + obj["answer"], ""]
 
-    lines.append("📊 数据（来自工具）")
+    lines.append(labels["data"])
     if obj["data"]:
         for row in obj["data"]:
-            line = f"- {row['item']}：{row['value']}（{row['date']}，{row['source']}）"
+            line = labels["row"].format(**row)
             if row["url"]:
                 line += f"\n  {row['url']}"
             lines.append(line)
     else:
-        lines.append("- 无")
+        lines.append(labels["empty"])
 
     if obj["explanation"]:
-        lines += ["", "💬 模型补充说明（未经工具核实，请自行判断）"]
+        lines += ["", labels["explanation"]]
         lines += [f"- {x}" for x in obj["explanation"]]
 
     if obj["limitations"]:
-        lines += ["", "⚠ 数据限制"]
+        lines += ["", labels["limitations"]]
         lines += [f"- {x}" for x in obj["limitations"]]
 
     return "\n".join(lines)

@@ -17,7 +17,10 @@ from pathlib import Path
 
 from llm import call_model
 from planner import parse_json
-from report import REPORT_DIR, collect, conversation_text, fallback_points, load_log
+from export_language import needs_translation
+from report import (
+    EXPORT_LANGUAGE_RULE, REPORT_DIR, collect, conversation_text, exportable_records, fallback_points, read_log_records,
+)
 from tools.stocks import get_stock_price
 from validation import validate_args
 
@@ -80,21 +83,25 @@ def check_plan(obj, data):
             "chart": chart, "events": events[:4]}
 
 
-def make_plan(records, data):
+def make_plan(records, data, lang="zh"):
     # 返回 (骨架, 是否由模型产生)。模型失败就用每题结论，没有数字卡和图表。
     """Returns (skeleton, whether the model produced it). If the model fails, use each question's conclusion, with no number cards or chart."""
     try:
         reply = call_model(
-            [{"role": "user", "content": SLIDES_PROMPT + conversation_text(records)}],
+            [{"role": "user", "content": SLIDES_PROMPT + conversation_text(records) + "\n\n" + EXPORT_LANGUAGE_RULE[lang]}],
             response_format={"type": "json_object"},
         )
         plan = check_plan(parse_json(reply["choices"][0]["message"]["content"]), data)
         if plan:
-            return plan, True
+            prose = [plan["title"], *plan["points"]]
+            prose.extend(row["label"] for row in plan["highlights"])
+            prose.extend(row["label"] for row in plan["events"])
+            if not any(needs_translation(text, lang) for text in prose):
+                return plan, True
         print("  ⚠ 简报骨架格式不对，改用每题的结论")
     except Exception as e:
         print(f"  ⚠ 生成简报骨架失败，改用每题的结论: {e}")
-    fb = fallback_points(records)
+    fb = fallback_points(records, lang)
     return {"title": fb["title"], "points": fb["points"], "highlights": [], "chart": None, "events": []}, False
 
 
@@ -226,17 +233,42 @@ def title_block(tag, title, delay=0):
             f'<h2 class="rise" style="--d:{delay + 0.12:.2f}s">{esc(title)}</h2>')
 
 
-def build_slides(records, plan, prices):
+SLIDE_LABELS = {
+    "zh": {
+        "brand": "金融研究 Agent", "count": "共 {count} 题", "highlights": ("一眼看懂", "关键数字"),
+        "points": ("重点整理", "这次聊了什么"), "timeline": ("时间轴", "发生了什么"),
+        "chart": "走势图", "chart_title": "{ticker} 每日收盘价（{currency}）", "close": "收盘价",
+        "chart_note": "圆点 = 单日涨跌超过 {threshold}%", "question": "第 {number} 题",
+        "data_page": "数据 {number}/{total}", "data": "来自工具的原始数字",
+        "notes": ("备注", "来源与限制"), "links": "来源连结", "limitations": "数据限制",
+        "disclaimer": "以上为资料整理，不构成投资建议。", "navigation": "← → 翻页",
+    },
+    "en": {
+        "brand": "Financial Research Agent", "count": "Questions: {count}",
+        "highlights": ("At a glance", "Key figures"), "points": ("Summary", "Key takeaways"),
+        "timeline": ("Timeline", "What happened"), "chart": "Price chart",
+        "chart_title": "{ticker} daily closing prices ({currency})", "close": "Closing price",
+        "chart_note": "Dots mark daily moves above {threshold}%", "question": "Question {number}",
+        "data_page": "Data {number}/{total}", "data": "Original figures from tools",
+        "notes": ("Notes", "Sources and limitations"), "links": "Source links", "limitations": "Data limitations",
+        "disclaimer": "This material is for information only and is not investment advice.", "navigation": "← → Navigate",
+    },
+}
+
+
+def build_slides(records, plan, prices, lang="zh"):
+    labels = SLIDE_LABELS[lang]
     data, links, limitations = collect(records)
     date = records[0].get("time", "")[:10]
     pages = []  # Each slide: (extra class, content HTML) / 每一页：(额外的 class, 内容 HTML)
 
     # Cover / 封面
+    count = labels["count"].format(count=len(records))
     pages.append(("cover",
-        '<div class="sticker rise" style="--d:.1s">金融研究 Agent</div>'
+        f'<div class="sticker rise" style="--d:.1s">{labels["brand"]}</div>'
         f'<h1 class="rise" style="--d:.25s">{esc(plan["title"])}</h1>'
         '<div class="squiggle rise" style="--d:.5s"></div>'
-        f'<div class="meta rise" style="--d:.65s"><span>{esc(date)}</span><span>共 {len(records)} 题</span>'
+        f'<div class="meta rise" style="--d:.65s"><span>{esc(date)}</span><span>{count}</span>'
         '<span>SEC · FRED · Twelve Data</span></div>'))
 
     # Big number cards (values already checked, always in the data table) / 大数字卡（数值已经检查过，一定在数据表里）
@@ -245,13 +277,13 @@ def build_slides(records, plan, prices):
             f'<div class="big rise{tone(h["value"])}" style="--d:{0.25 + i * 0.18:.2f}s;--r:{(-3, 2, -1)[i % 3]}deg">'
             f'<div class="label">{esc(h["label"])}</div><div class="value">{count_up(h["value"])}</div></div>'
             for i, h in enumerate(plan["highlights"]))
-        pages.append(("", title_block("一眼看懂", "关键数字") + f'<div class="bigs">{cards}</div>'))
+        pages.append(("", title_block(*labels["highlights"]) + f'<div class="bigs">{cards}</div>'))
 
     # Highlights: coloured numbered cards / 重点：彩色编号卡片
     items = "".join(
         f'<div class="point rise" style="--d:{0.3 + i * 0.15:.2f}s"><b>{i}</b><span>{esc(p)}</span></div>'
         for i, p in enumerate(plan["points"], 1))
-    pages.append(("", title_block("重点整理", "这次聊了什么") + f'<div class="points">{items}</div>'))
+    pages.append(("", title_block(*labels["points"]) + f'<div class="points">{items}</div>'))
 
     # Timeline: events the model picked (dates already checked) / 时间轴：模型挑的事件（日期已经检查过）
     if plan["events"]:
@@ -260,23 +292,26 @@ def build_slides(records, plan, prices):
             f'<div class="node rise" style="--d:{0.5 + i * 0.25:.2f}s"><div class="dot"></div>'
             f'<div class="date">{esc(e["date"][5:])}</div><div class="what">{esc(e["label"])}</div></div>'
             for i, e in enumerate(evs))
-        pages.append(("", title_block("时间轴", "发生了什么") + f'<div class="timeline"><div class="track"></div>{nodes}</div>'))
+        pages.append(("", title_block(*labels["timeline"]) + f'<div class="timeline"><div class="track"></div>{nodes}</div>'))
 
     # Price chart / 股价图
     if prices:
         s = prices["summary"]
+        chart_title = labels["chart_title"].format(ticker=prices["ticker"], currency=prices.get("currency") or "USD")
+        chart_note = labels["chart_note"].format(threshold=BIG_MOVE_PCT)
         pages.append(("",
-            title_block("走势图", f'{prices["ticker"]} 每日收盘价（{prices.get("currency") or "USD"}）')
+            title_block(labels["chart"], chart_title)
             + f'<div class="chartbox rise" style="--d:.2s">{chart_svg(prices, plan["events"])}</div>'
             f'<div class="foot rise" style="--d:2.2s">{s["start_date"]} {s["start_close"]} → {s["end_date"]} {s["end_close"]}'
-            f'（{s["change_pct"]:+.2f}%）· Twelve Data · 圆点 = 单日涨跌超过 {BIG_MOVE_PCT}%</div>'))
+            f'（{s["change_pct"]:+.2f}%）· Twelve Data · {chart_note}</div>'))
 
     # One slide per question: chat bubbles / 每题一页：对话气泡
     for i, r in enumerate(records, 1):
         a = r["answer"]
         text = a.get("answer", "") if isinstance(a, dict) else str(a)
+        question_label = labels["question"].format(number=i)
         pages.append(("",
-            f'<div class="tag rise">第 {i} 题</div><div class="chat">'
+            f'<div class="tag rise">{question_label}</div><div class="chat">'
             f'<div class="bubble me rise" style="--d:.2s">{esc(r["question"])}</div>'
             f'<div class="bubble bot rise" style="--d:.7s"><div class="who">Agent</div>{esc(text)}</div></div>'))
 
@@ -288,7 +323,8 @@ def build_slides(records, plan, prices):
             f'<div class="val">{esc(d.get("value"))}</div><div class="when">{esc(d.get("date"))}</div>'
             f'<div class="src">{esc(d.get("source"))}</div></div>'
             for j, d in enumerate(chunk))
-        pages.append(("", title_block(f"数据 {n}/{len(chunks)}", "来自工具的原始数字") + f'<div class="rows">{rows}</div>'))
+        label = labels["data_page"].format(number=n, total=len(chunks))
+        pages.append(("", title_block(label, labels["data"]) + f'<div class="rows">{rows}</div>'))
 
     # Sources + limitations: combined on the last slide, small print / 来源 + 限制：合成最后一页，小字
     src = "".join(
@@ -297,11 +333,11 @@ def build_slides(records, plan, prices):
         + '</li>' for item, _, url in links)
     lim = "".join(f'<li>{esc(x)}</li>' for x in limitations)
     pages.append(("",
-        title_block("备注", "来源与限制")
+        title_block(*labels["notes"])
         + '<div class="notes">'
-        + (f'<div class="note rise" style="--d:.2s"><h3>来源连结</h3><ul>{src}</ul></div>' if src else "")
-        + (f'<div class="note rise" style="--d:.35s"><h3>数据限制</h3><ul>{lim}</ul></div>' if lim else "")
-        + '</div><div class="foot rise" style="--d:.6s">以上为资料整理，不构成投资建议。</div>'))
+        + (f'<div class="note rise" style="--d:.2s"><h3>{labels["links"]}</h3><ul>{src}</ul></div>' if src else "")
+        + (f'<div class="note rise" style="--d:.35s"><h3>{labels["limitations"]}</h3><ul>{lim}</ul></div>' if lim else "")
+        + f'</div><div class="foot rise" style="--d:.6s">{labels["disclaimer"]}</div>'))
 
     return [section(n, inner, extra) for n, (extra, inner) in enumerate(pages)]
 
@@ -309,7 +345,7 @@ def build_slides(records, plan, prices):
 # ========== 4. HTML shell / HTML 外壳 ==========
 # Fonts load from Google Fonts (needs network); offline it falls back to the local Microsoft YaHei / 字体从 Google Fonts 载入（要网络）；没网络时自动退回电脑上的微软雅黑
 PAGE = """<!DOCTYPE html>
-<html lang="zh"><head><meta charset="utf-8"><title>__TITLE__</title>
+<html lang="__LANG__"><head><meta charset="utf-8"><title>__TITLE__</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;700;900&family=Poppins:wght@600;800&display=swap" rel="stylesheet">
@@ -383,7 +419,7 @@ font-size:clamp(12px,1.2vw,17px);line-height:1.4}
 .hint{position:fixed;left:2vw;bottom:2vh;z-index:9;color:#222;font-size:13px;font-weight:700;opacity:.6}
 </style></head><body>
 <div class="deck">__SLIDES__</div>
-<div class="bar"></div><div class="pg"></div><div class="hint">← → 翻页</div>
+<div class="bar"></div><div class="pg"></div><div class="hint">__NAVIGATION__</div>
 <script>
 const slides=[...document.querySelectorAll('.slide')];let cur=0;
 document.querySelectorAll('.num').forEach(el=>{el.dataset.plus=el.textContent.trim().startsWith('+')?'1':'0'});
@@ -406,28 +442,37 @@ show(0);
 """
 
 
-def render_html(records, plan, prices):
-    slides = build_slides(records, plan, prices)
-    return PAGE.replace("__TITLE__", esc(plan["title"])).replace("__SLIDES__", "\n".join(slides))
+def render_html(records, plan, prices, lang="zh"):
+    slides = build_slides(records, plan, prices, lang)
+    return (
+        PAGE.replace("__LANG__", lang)
+        .replace("__NAVIGATION__", SLIDE_LABELS[lang]["navigation"])
+        .replace("__TITLE__", esc(plan["title"]))
+        .replace("__SLIDES__", "\n".join(slides))
+    )
 
 
 # ========== 5. Entry point / 入口 ==========
 def make_slides(log_path, report_dir=REPORT_DIR):
-    # 读一份对话记录 → 写一份 HTML 简报，返回路径；没有可用内容就返回 None。
-    """Read one conversation log -> write one HTML deck and return its path; returns None if there is no usable content."""
+    """Generate an HTML deck from a saved conversation."""  # 从已保存的对话生成网页简报
     log_path = Path(log_path)
-    records = load_log(log_path)
+    out = Path(report_dir) / f"{log_path.stem}_简报.html"
+    return make_slides_from_records(read_log_records(log_path), out)
+
+
+def make_slides_from_records(records, output_path, *, lang="zh"):
+    """Write an HTML deck from conversation records, if there are usable turns."""  # 有可用问答时，从对话记录生成网页简报
+    records = exportable_records(records)
     if not records:
         return None
 
     data, _, _ = collect(records)
-    plan, _ = make_plan(records, data)
+    plan, _ = make_plan(records, data, lang=lang)
     prices = fetch_prices(plan["chart"])
 
-    report_dir = Path(report_dir)
-    report_dir.mkdir(exist_ok=True)
-    out = report_dir / f"{log_path.stem}_简报.html"
-    out.write_text(render_html(records, plan, prices), encoding="utf-8")
+    out = Path(output_path)
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(render_html(records, plan, prices, lang=lang), encoding="utf-8")
     return out
 
 

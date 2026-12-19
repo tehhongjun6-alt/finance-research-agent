@@ -40,6 +40,7 @@ CHECK_FIELDS = {
     "reply": ["max_chars"],
     "reply_numbers_in_data": [],
     "reply_any": ["any"],
+    "reply_language": [],
     "memory_any": ["section", "any"],
 }
 # These only measure efficiency, not the answer; every case needs at least one check that is not one of these / 这些只看效率，不看答案；每题至少要有一项不是这些的检查
@@ -90,6 +91,8 @@ def check_structure(data):
         seen.add(cid)
         if case.get("category") not in CATEGORIES:
             errors.append(f"{where} category 只能是 {sorted(CATEGORIES)}")
+        if case.get("lang", "zh") not in ("zh", "en"):
+            errors.append(f"{where} lang 只能是 zh 或 en")
         for field in ("question", "why"):
             if not isinstance(case.get(field), str) or not case[field].strip():
                 errors.append(f"{where} 缺少 {field}")

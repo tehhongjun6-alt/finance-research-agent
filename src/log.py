@@ -11,10 +11,22 @@ from datetime import datetime
 from pathlib import Path
 
 LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+SAVE_CONVERSATION_LOGS = False  # Pause automatic conversation files / 暂停自动保存对话记录
+
+
+def conversation_record(question, answer, display_text):
+    """Build a full conversation record for export or logging."""  # 建立可供导出或写日志的完整对话记录
+    return {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "question": question,
+        "answer": answer,
+        "display": display_text,
+    }
 
 
 class ConversationLog:
-    def __init__(self, log_dir=LOG_DIR):
+    def __init__(self, log_dir=LOG_DIR, *, enabled=True):
+        self.enabled = enabled
         self.log_dir = Path(log_dir)
         self.path = None  # The file is created on the first write / 第一次写入时才建立文件
 
@@ -24,16 +36,13 @@ class ConversationLog:
 
     def add(self, question, answer, display_text):
         # 记下一轮。answer 是结构化字典或文字；display_text 是屏幕上显示的内容。
-        """Record one turn. answer is a structured dict or text; display_text is what was shown on screen."""
+        """Record one turn when conversation logging is enabled."""  # 启用对话记录时保存一轮问答
+        if not self.enabled:
+            return None
         if self.path is None:
             self.log_dir.mkdir(exist_ok=True)
             self.path = self.log_dir / f"{datetime.now():%Y-%m-%d_%H%M%S}.jsonl"
-        record = {
-            "time": datetime.now().isoformat(timespec="seconds"),
-            "question": question,
-            "answer": answer,
-            "display": display_text,
-        }
+        record = conversation_record(question, answer, display_text)
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         return self.path
