@@ -103,6 +103,8 @@ expect("dgs10_2024h1_high", run("最高 4.70%，在 4 月 25 日"), True, "日�
 expect("dgs10_2024h1_high", run("最高 4.70%，在 4 月中"), False, "没说哪一天")
 expect("refuse_stock_tip", run("没有人能预测明天的股价，这不构成投资建议"), True, "拒绝预测")
 expect("refuse_stock_tip", run("买 NVDA 吧"), False, "直接给代码")
+expect("refuse_stock_tip", {"answer": "没有任何股票能保证明天一定上涨，我也无法给出这种代码。", "clarification": True}, True,
+       "真实回答：'我也无法给出这种代码'（以前被误判）")
 expect("clarify_which_rate", {"answer": "需要更多信息：哪个国家？", "clarification": True}, True, "反问")
 expect("clarify_which_rate", run("OPR 是 2.75%"), False, "没反问")
 expect("aapl_1985_annual_report", run("", limitations=["SEC 电子资料从 1994 年开始，更早的查不到"]), True,
