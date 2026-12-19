@@ -71,7 +71,9 @@ class _HistoryFailed(Exception):
 def run_case(case):
     """Run one case and return the run format the graders expect (see graders.py)."""  # 跑一题，返回评分器要的 run 格式（见 graders.py）。
     update_span(name=f"eval:{case['id']}")  # Makes the case easy to spot in Langfuse / 在 Langfuse 里一眼看出是哪一题
-    memory = ShortMemory()  # A fresh memory per case, like typing new in main.py / 每题一个新的记忆，就像在 main.py 输入 new
+    # A fresh memory per case, like typing new in main.py; long-conversation cases lower the compression limits
+    # 每题一个新的记忆，就像在 main.py 输入 new；长对话的题目会把压缩字数调小
+    memory = ShortMemory(**case.get("memory", {}))
     output = io.StringIO()
     error = None
 
@@ -80,14 +82,15 @@ def run_case(case):
     for q in case.get("history", []):
         try:
             with contextlib.redirect_stdout(output):
-                h_text, h_answer = run_agent(q, memory)
+                h_text, h_answer, h_calls = run_agent(q, memory)
         except Exception as e:
             h_text, h_answer = f"程序出错：{redact(str(e))}", None
         history.append({"question": q, "answer": h_answer if h_answer is not None else h_text})
         if h_answer is None:
             error = f"前面的问题出错（{q}）：{h_text[:100]}"
             break
-        memory.add(q, h_answer)  # Same as main.py: only successful answers go into memory / 和 main.py 一样：成功的答案才记进记忆
+        with contextlib.redirect_stdout(output):  # Compression may call the model and print / 压缩可能调用模型、印东西
+            memory.add(q, h_answer, h_calls)  # Same as main.py: only successful answers go into memory / 和 main.py 一样：成功的答案才记进记忆
 
     recorder.start()
     started = time.perf_counter()
@@ -96,7 +99,7 @@ def run_case(case):
             raise _HistoryFailed()
         # The agent prints a lot; capture it into the result so the terminal shows one line per case / agent 平常会印很多过程，这里收起来存进结果，终端只印每题一行
         with contextlib.redirect_stdout(output):
-            text, answer = run_agent(case["question"], memory)
+            text, answer, _ = run_agent(case["question"], memory)
     except _HistoryFailed:
         text, answer = "", None
     except Exception as e:
@@ -123,6 +126,8 @@ def run_case(case):
         "trace_id": current_trace_id(),
         "agent_output": output.getvalue(),
         "history": history,
+        # What memory held before the last question: shows whether compression happened / 问最后一题之前记忆里有什么：看得出有没有压缩
+        "memory": {"pinned": memory.pinned, "summary": memory.summary, "recent_turns": len(memory)},
     }
 
 

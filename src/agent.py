@@ -122,9 +122,18 @@ def run_agent(question, memory=None):
     """Answer one question. / 回答一个问题。
 
     memory: short-term memory (memory.ShortMemory), optional. / memory：短期记忆（memory.ShortMemory），可以不传。
-    Returns (text for the user, answer to store in memory); the second is None on error, meaning don't store it.
-    返回 (给人看的文字, 要存进记忆的答案)；出错时第二个是 None，表示不用记。
+    Returns (text for the user, answer to store in memory, tool calls); the second is None on error, meaning don't store it.
+    返回 (给人看的文字, 要存进记忆的答案, 工具调用记录)；出错时第二个是 None，表示不用记。
+    Tool calls: [{"name", "args", "error"}] for this question, so memory can judge later whether the turn is worth keeping.
+    工具调用记录：这一题调用过的工具 [{"name", "args", "error"}]，让记忆之后判断这一轮值不值得留。
     """
+    calls = []
+    text, answer = _run_agent(question, memory, calls)
+    return text, answer, calls
+
+
+def _run_agent(question, memory, calls):
+    """The body of run_agent; every tool call is appended to calls."""  # run_agent 的本体；每次工具调用都记进 calls
     # ---------- Phase 1: planning / 阶段 1：规划 ----------
     print("\n[规划] 拆解问题...")
     try:
@@ -206,6 +215,11 @@ def run_agent(question, memory=None):
         for tool_call in message["tool_calls"]:
             result_message, error = run_tool(tool_call)
             messages.append(result_message)
+            try:
+                call_args = json.loads(tool_call["function"]["arguments"] or "{}")
+            except json.JSONDecodeError:
+                call_args = tool_call["function"]["arguments"]
+            calls.append({"name": tool_call["function"]["name"], "args": call_args, "error": error})
 
             name = tool_call["function"]["name"]
             if error is None:

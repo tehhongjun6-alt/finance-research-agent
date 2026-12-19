@@ -57,7 +57,7 @@ NUMBER_RE = re.compile(r"\d[\d,]*\.\d+%?|\d+%")
 # Numbers checked in reply: the above, plus integers with a money or rate unit (e.g. 3910 亿, 25 个基点); / reply 里要检查的数字：上面那些，再加上带金额或利率单位的整数（例如 3910 亿、25 个基点）；
 # years, dates and counts are still not checked / 年份、日期、件数一样不检查
 REPLY_NUMBER_RE = re.compile(
-    r"\d[\d,]*\.\d+%?|\d+%|\d[\d,]*(?=\s*(?:个?基点|个?百分点|万亿|亿|万|美元|令吉|trillion|billion|million))"
+    r"\d[\d,]*\.\d+%?|\d+%|\d[\d,]*(?=\s*(?:个?基点|个?百分点|万亿|兆|亿|万|美元|令吉|trillion|billion|million))"
 )
 BASIS_POINT_RE = re.compile(r"\s*个?基点")
 
@@ -73,16 +73,33 @@ DATA_FIELDS = ["item", "value", "date", "source", "url"]
 DATA_NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 
+# Unit after a number -> multiplier. 万亿 must come before 万 and 亿 / 数字后面的单位 → 倍数。万亿 要排在 万、亿 前面
+UNIT_RE = re.compile(r"\s*(万亿|兆|trillion|billion|million|亿|万)", re.IGNORECASE)
+UNIT_MULTIPLIER = {"万亿": 1e12, "兆": 1e12, "trillion": 1e12, "billion": 1e9, "million": 1e6, "亿": 1e8, "万": 1e4}
+
+
+def _unit_multiplier(text, end):
+    """Multiplier of the unit written right after position end in text (1 if none)."""  # text 里 end 位置后面紧接的单位的倍数（没有就是 1）
+    m = UNIT_RE.match(text, end)
+    return UNIT_MULTIPLIER[m.group(1).lower()] if m else 1
+
+
 def _to_float(text):
     return float(text.replace(",", "").rstrip("%"))
 
 
-def _is_supported(n, data_numbers):
-    """Is number n (as written) in data, allowing rounding and sign? e.g. 5.5 = 5.50, 4.69 ~ 4.6853, 14.01% ~ -14.01%."""  # data 里有没有这个数字（容许四舍五入和正负号）
-    value = _to_float(n)
+def _is_supported(n, data_numbers, multiplier=1):
+    # data 里有没有这个数字（容许四舍五入和正负号）。multiplier：n 后面的单位倍数，
+    # 例如 1.02 万亿 = 1.02e12，要和 data 里换算后的 10,170.11 亿 = 1.017e12 比（四舍五入的误差也跟着放大）。
+    """Is number n (as written) in data, allowing rounding and sign? e.g. 5.5 = 5.50, 4.69 ~ 4.6853, 14.01% ~ -14.01%.
+
+    multiplier: the unit written after n, so 1.02 万亿 (1.02e12) is compared with 10,170.11 亿 (1.017e12);
+    the rounding tolerance scales with it.
+    """
+    value = _to_float(n) * multiplier
     digits = n.rstrip("%").split(".")
-    tol = 0.5 * 10 ** -len(digits[1]) if len(digits) > 1 else 0.5
-    return any(abs(abs(d) - abs(value)) <= tol + 1e-9 for d in data_numbers)
+    tol = (0.5 * 10 ** -len(digits[1]) if len(digits) > 1 else 0.5) * multiplier
+    return any(abs(abs(d) - abs(value)) <= tol + 1e-9 * multiplier for d in data_numbers)
 
 
 def _data_numbers(obj):
@@ -93,7 +110,14 @@ def _data_numbers(obj):
         f"{r.get('item', '')} {r.get('value', '')} {r.get('date', '')}"
         for r in obj["data"] if isinstance(r, dict)
     )
-    return [_to_float(m.group()) for m in DATA_NUMBER_RE.finditer(data_text)]
+    numbers = []
+    for m in DATA_NUMBER_RE.finditer(data_text):
+        value = _to_float(m.group())
+        numbers.append(value)
+        mult = _unit_multiplier(data_text, m.end())
+        if mult != 1:  # Also keep the number in full size, so "1.02 万亿" can match "10,170.11 亿" / 同时记下换算后的完整大小
+            numbers.append(value * mult)
+    return numbers
 
 
 def _missing_numbers(text, data_numbers, pattern):
@@ -103,7 +127,7 @@ def _missing_numbers(text, data_numbers, pattern):
         if LABEL_BEFORE_RE.search(text[:m.start()]):  # "附件 99.1" and "Item 5.02" are identifiers, not data / "附件 99.1"、"Item 5.02" 是编号，不是数据
             continue
         n = m.group()
-        if _is_supported(n, data_numbers):
+        if _is_supported(n, data_numbers) or _is_supported(n, data_numbers, _unit_multiplier(text, m.end())):
             continue
         # 25 基点 = 0.25 个百分点: data may write it either way / 25 基点 = 0.25 个百分点：data 两种写法都可能
         if BASIS_POINT_RE.match(text, m.end()) and _is_supported(f"{_to_float(n) / 100:.4f}", data_numbers):

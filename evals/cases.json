@@ -840,6 +840,89 @@
           "type": "reply_numbers_in_data"
         }
       ]
+    },
+    {
+      "id": "long_compress_keeps_filing_answer",
+      "category": "多轮追问",
+      "memory": {
+        "trigger_chars": 1000,
+        "target_chars": 500
+      },
+      "history": [
+        "苹果公司 FY2024 的 10-K 年报里，说公司有多少全职员工？",
+        "你好",
+        "为什么升息通常会压低股市？",
+        "2024 年 3 月美国联邦基金有效利率是多少？",
+        "马来西亚 2025 年哪一次货币政策会议调整了 OPR？调整了多少，调到多少？"
+      ],
+      "question": "我们一开始从苹果年报查到的全职员工人数是多少？",
+      "why": "长对话：第一题（读年报，得来不易）在压缩时被移出最近对话，要留在重点区；问回来时直接用，不用再读一次年报。触发字数调到 1000：上次实测前 4 轮就有 1,100 字以上，保证每次都会压缩",
+      "checks": [
+        {
+          "type": "memory_any",
+          "section": "summary",
+          "any": [
+            "164,000",
+            "164000",
+            "16.4 万",
+            "16.4万"
+          ]
+        },
+        {
+          "type": "text_any",
+          "any": [
+            "164,000",
+            "16.4 万",
+            "16.4万",
+            "164000"
+          ]
+        },
+        {
+          "type": "max_tool_calls",
+          "tools": [
+            "read_filing"
+          ],
+          "limit": 0
+        }
+      ]
+    },
+    {
+      "id": "long_compress_keeps_preference",
+      "category": "多轮追问",
+      "memory": {
+        "trigger_chars": 1000,
+        "target_chars": 500
+      },
+      "history": [
+        "以后金额都用令吉表示。苹果公司 FY2024 财年的营收是多少？",
+        "你好",
+        "为什么升息通常会压低股市？",
+        "2024 年 3 月美国联邦基金有效利率是多少？",
+        "2024 年上半年美国 10 年期国债收益率的最高点是哪一天、多少？"
+      ],
+      "question": "微软 FY2024 财年的营收是多少？",
+      "why": "长对话：第一题里用户说了偏好（金额用令吉），那一轮被压缩掉后，偏好要留在固定区，最后一题屏幕上的回答照样用令吉。触发字数调到 1000，保证每次都会压缩",
+      "checks": [
+        {
+          "type": "memory_any",
+          "section": "pinned",
+          "any": [
+            "令吉"
+          ]
+        },
+        {
+          "type": "reply_any",
+          "any": [
+            "令吉",
+            "RM",
+            "MYR"
+          ]
+        },
+        {
+          "type": "tool_called",
+          "tool": "get_company_financials"
+        }
+      ]
     }
   ]
 }

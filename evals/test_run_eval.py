@@ -47,7 +47,7 @@ def fake_agent(question, memory=None):
     return "答案：5.33%", answer
 
 
-run_eval.run_agent = fake_agent
+run_eval.run_agent = lambda q, m=None: (*fake_agent(q, m), [])  # run_agent returns 3 values / run_agent 回传 3 个值
 with tempfile.TemporaryDirectory() as d:
     run_eval.RESULTS_DIR = Path(d) / "results"
     run_eval.BASELINE_FILE = Path(d) / "baseline.json"
@@ -108,6 +108,22 @@ with tempfile.TemporaryDirectory() as d:
     assert r["history"][0]["question"] == "苹果公司 FY2024 财年的营收是多少？"
     print("  ✓ 多轮追问：前一题进了记忆，追问答得出来；只记录最后一题")
 
+    made = []
+
+    class SpyMemory(run_eval.ShortMemory):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+    saved_mem, saved_agent = run_eval.ShortMemory, run_eval.run_agent
+    run_eval.ShortMemory = SpyMemory
+    history_calls = [{"name": "get_company_financials", "args": {"cik": "AAPL"}, "error": None}]
+    run_eval.run_agent = lambda q, m=None: (*fake_agent(q, m), history_calls if "营收" in q else [])
+    run_eval.run_case(cases["followup_aapl_profit"])
+    assert made[0].turns[0]["tools"] == history_calls, made[0].turns[0]
+    run_eval.ShortMemory, run_eval.run_agent = saved_mem, saved_agent
+    print("  ✓ 前一题的工具调用记录也存进了记忆（压缩时用来分类）")
+
     bad = dict(cases["followup_switch_company"], history=["FY2027 会怎样？"])  # Fake agent fails on FY2027 / 假 agent 遇到 FY2027 会失败
     r = run_eval.run_case(bad)
     assert r["error"].startswith("前面的问题出错") and r["answer"] is None, r
@@ -128,7 +144,7 @@ def flaky_agent(question, memory=None):
     return text, answer
 
 
-run_eval.run_agent = flaky_agent
+run_eval.run_agent = lambda q, m=None: (*flaky_agent(q, m), [])
 with tempfile.TemporaryDirectory() as d:
     run_eval.RESULTS_DIR = Path(d) / "results"
     out = io.StringIO()

@@ -137,10 +137,11 @@ ran = []
 agent.call_model = lambda *a, **k: next(replies)
 agent.make_plan = lambda *a, **k: None
 agent.TOOL_FUNCTIONS["get_opr"] = lambda: ran.append("get_opr") or {"opr": 2.75}
-text, answer = agent.run_agent("马来西亚 OPR 是多少？")
+text, answer, calls = agent.run_agent("马来西亚 OPR 是多少？")
 assert ran == ["get_opr"], ran
 assert isinstance(answer, dict) and "2.75" in answer["answer"]
-print("  ✓ 照样执行了工具，再交出合格的答案")
+assert calls == [{"name": "get_opr", "args": {}, "error": None}], calls
+print("  ✓ 照样执行了工具，再交出合格的答案；也回传这一题的工具调用记录")
 
 # ========== D. No .env: a clear message, not a KeyError / 没有 .env：清楚提示，不是 KeyError ==========
 print("\nD. 没有设置模型（没有 .env）")

@@ -164,4 +164,19 @@ expect("chat_opr_reply", chat("降到 2.75%，是 2020 年以来第一次，共 
 assert "聊天版" in answer_text({"answer": "a", "reply": "聊天版", "data": []})
 print("  ✓ 关键字检查也会看 reply")
 
+# ========== 7. Reply-only text and memory sections / 只看 reply、记忆的分区 ==========
+print("\n=== 7. 只看 reply、记忆分区 ===")
+from graders import check_memory_any, check_reply_any  # noqa: E402
+
+usd_only = chat("微软营收 2,451.22 亿美元。", data=[row("汇率", "4.149 令吉/美元")])
+assert check_reply_any({"any": ["令吉"]}, usd_only, "")[0] is False
+assert check_reply_any({"any": ["令吉"]}, chat("约 1.02 万亿令吉。"), "")[0] is True
+print("  ✓ reply_any：令吉只出现在 data、屏幕回答没有 → 判失败")
+mem = {"pinned": "以后金额都用令吉表示。", "summary": "", "recent_turns": 5}
+assert check_memory_any({"section": "pinned", "any": ["令吉"]}, {"memory": mem}, "")[0] is True
+ok, why = check_memory_any({"section": "summary", "any": ["164,000"]}, {"memory": mem}, "")
+assert not ok and "重点区是空的" in why
+assert check_memory_any({"section": "summary", "any": ["164,000"]}, {}, "")[0] is False
+print("  ✓ memory_any：固定区有偏好 → 通过；重点区是空的（没压缩）→ 失败；没有记忆资料 → 失败")
+
 print("\n全部通过 ✅")

@@ -39,6 +39,8 @@ CHECK_FIELDS = {
     "data_has_no_item": ["contains"],
     "reply": ["max_chars"],
     "reply_numbers_in_data": [],
+    "reply_any": ["any"],
+    "memory_any": ["section", "any"],
 }
 # These only measure efficiency, not the answer; every case needs at least one check that is not one of these / 这些只看效率，不看答案；每题至少要有一项不是这些的检查
 EFFICIENCY_CHECKS = {"max_tool_calls", "max_call_input_tokens", "max_seconds"}
@@ -95,6 +97,14 @@ def check_structure(data):
             h = case["history"]
             if not isinstance(h, list) or not h or not all(isinstance(q, str) and q.strip() for q in h):
                 errors.append(f"{where} history 必须是非空的问题列表")
+        if "memory" in case:  # Lowered compression limits for long-conversation cases / 长对话题目调小的压缩字数
+            allowed = {"trigger_chars", "target_chars", "summary_max_chars"}
+            mem = case["memory"]
+            if not isinstance(mem, dict) or not mem or set(mem) - allowed or not all(
+                    isinstance(v, int) and v > 0 for v in mem.values()):
+                errors.append(f"{where} memory 只能有 {sorted(allowed)}，而且都是 > 0 的整数")
+            elif "history" not in case:
+                errors.append(f"{where} 有 memory 设定的题目要有 history")
         if case.get("category") == "多轮追问" and "history" not in case:
             errors.append(f"{where} 多轮追问的题目要有 history")
 
@@ -117,8 +127,12 @@ def check_structure(data):
                 continue
             if ctype == "number":
                 errors += check_number(cw, c)
-            elif ctype in ("text_any", "text_none", "data_has_no_item"):
-                values = c[CHECK_FIELDS[ctype][0]]
+            elif ctype == "memory_any" and c["section"] not in ("pinned", "summary"):
+                errors.append(f"{cw} section 只能是 pinned 或 summary")
+            elif ctype == "memory_any" and "memory" not in case:
+                errors.append(f"{cw} memory_any 只能用在有 memory 设定的长对话题目")
+            elif ctype in ("text_any", "text_none", "data_has_no_item", "reply_any", "memory_any"):
+                values = c["any"] if ctype == "memory_any" else c[CHECK_FIELDS[ctype][0]]
                 if not isinstance(values, list) or not values or not all(isinstance(v, str) and v for v in values):
                     errors.append(f"{cw} 必须是非空的文字列表")
             elif ctype == "tool_called" and c["tool"] not in TOOL_FUNCTIONS:

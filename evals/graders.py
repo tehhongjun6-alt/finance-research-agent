@@ -226,7 +226,41 @@ def check_reply_numbers_in_data(check, run, text):
     return True, "reply 里的金额和百分比都在 data 里"
 
 
+def check_reply_any(check, run, text):
+    # 只看屏幕上的聊天版回答（reply），不看 data 等其他栏位
+    """Only the chat reply shown on screen, not data or other fields."""
+    answer = run.get("answer")
+    reply = answer.get("reply") if isinstance(answer, dict) else None
+    if not isinstance(reply, str):
+        return False, "没有 reply"
+    hits = [w for w in check["any"] if w in reply]
+    if hits:
+        return True, f"reply 里出现 {hits[0]!r}"
+    return False, f"reply 里一个都没出现：{check['any']}"
+
+
+MEMORY_SECTIONS = {"pinned": "固定区", "summary": "重点区"}
+
+
+def check_memory_any(check, run, text):
+    # 问最后一题之前，记忆的某一区（固定区或重点区）有没有这些字：证明压缩真的发生、而且留对了东西
+    """Before the last question, does a memory section (pinned or summary) contain one of these strings?
+    Proves compression really happened and kept the right thing.
+    """
+    section = check["section"]
+    content = (run.get("memory") or {}).get(section) or ""
+    name = MEMORY_SECTIONS.get(section, section)
+    if not content:
+        return False, f"{name}是空的（没有压缩，或压缩时没留下来）"
+    hits = [w for w in check["any"] if w in content]
+    if hits:
+        return True, f"{name}里有 {hits[0]!r}"
+    return False, f"{name}里没有 {check['any']}"
+
+
 CHECKERS = {
+    "reply_any": check_reply_any,
+    "memory_any": check_memory_any,
     "reply": check_reply,
     "reply_numbers_in_data": check_reply_numbers_in_data,
     "number": check_number,

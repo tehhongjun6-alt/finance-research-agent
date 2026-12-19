@@ -2,6 +2,8 @@
 
 Usage (from the project root): python tests\test_validation.py / 用法（在项目根目录）：python tests\test_validation.py
 """
+import contextlib
+import io
 import json
 import os
 import sys
@@ -85,7 +87,7 @@ print("\n=== 2. 停止规则 ===")
 
 # 2a. Model keeps sending bad arguments -> stops on the 3rd, no infinite loop / 2a. 模型一直传错参数 → 第 3 次停止，不会无限循环
 agent.call_model = fake_model([tool_call_reply("get_opr_history", {"year": "2025"})] * 20)
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert "连续失败 3 次" in result, result
 print("  ✓ 同一工具连续失败 3 次就停止")
 
@@ -97,7 +99,7 @@ agent.call_model = fake_model([
     tool_call_reply("get_opr_history", {"year": 2025}),
     final_reply(GOOD_ANSWER),
 ])
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert result.startswith("答案：OPR 是 2.75%"), result
 print("  ✓ 模型看到错误后改正，可以继续完成")
 
@@ -105,19 +107,19 @@ print("\n=== 3. 最终答案格式（4b） ===")
 
 # 3a. Plain text first -> sent back -> valid JSON second -> rendered text shown / 3a. 第一次交普通文字 → 退回 → 第二次交合格 JSON → 显示整理好的文字
 agent.call_model = fake_model([final_reply("OPR 是 2.75%"), final_reply(GOOD_ANSWER)])
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert "📊 数据（来自工具）" in result and "💬 模型补充说明" in result, result
 print("  ✓ 格式不合格会退回，改好后正常显示")
 
 # 3b. Never valid -> gives up after 2 send-backs, shows the raw text / 3b. 一直不合格 → 退回 2 次后放弃，显示原文
 agent.call_model = fake_model([final_reply("OPR 是 2.75%")] * 3)
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert result.startswith("⚠ 答案格式不合格"), result
 print("  ✓ 一直不合格就停止，显示原文")
 
 # 2c. Relay broken -> stop and return directly, no retry / 2c. 中转站坏掉 → 直接停止返回，不重试
 agent.call_model = fake_model([RuntimeError("模型调用失败 502: Bad Gateway")])
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
 print("  ✓ 模型调用失败就停止")
 
@@ -126,7 +128,7 @@ def broken_plan(q, h=""):
     raise RuntimeError("timeout")
 agent.make_plan = broken_plan
 agent.call_model = fake_model([RuntimeError("timeout")])
-result, _ = agent.run_agent("测试")
+result, _, _ = agent.run_agent("测试")
 assert result.startswith("⛔ 模型调用失败"), result
 print("  ✓ 规划失败不会崩溃")
 
@@ -147,7 +149,7 @@ def spy_model(messages, tools=None, response_format=None):
 
 agent.make_plan = spy_plan
 agent.call_model = spy_model
-text, answer = agent.run_agent("那利润呢？", memory)
+text, answer, _ = agent.run_agent("那利润呢？", memory)
 
 assert "苹果 2024 营收多少？" in seen["history"], seen["history"]
 print("  ✓ planner 看得到之前的对话")
@@ -163,9 +165,223 @@ print("  ✓ 返回 (显示文字, 存记忆用的 JSON)")
 
 # The second value is None on error, so main.py won't store the error / 出错时第二个是 None，main.py 就不会把错误记进去
 agent.call_model = fake_model([RuntimeError("502")])
-_, answer = agent.run_agent("测试", memory)
+_, answer, _ = agent.run_agent("测试", memory)
 assert answer is None
 print("  ✓ 出错时不存进记忆")
+
+many = ShortMemory()
+for i in range(12):
+    many.add(f"第 {i} 题", "短回答")
+assert len(many) == 12 and many.turns[0]["question"] == "第 0 题"
+print("  ✓ 不限轮数：12 轮短对话全部留着")
+small = ShortMemory(max_chars=50)
+for i in range(5):
+    small.add(f"第 {i} 题", "回答" * 5)
+assert small.total_chars() <= 50 and small.turns[-1]["question"] == "第 4 题" and small.turns[0]["question"] != "第 0 题"
+print("  ✓ 只看字数：超过上限就从最旧的一轮开始丢")
+
+tm = ShortMemory()
+tm.add("OPR 多少？", "2.75%", tools=[{"name": "get_opr", "args": {}, "error": None, "extra": "x"}])
+tm.add("你好", "你好！")
+assert tm.turns[0]["tools"] == [{"name": "get_opr", "args": {}, "error": None}] and tm.turns[1]["tools"] == []
+assert tm.total_chars() == len("OPR 多少？2.75%你好你好！")
+assert [m["content"] for m in tm.to_messages()] == ["OPR 多少？", "2.75%", "你好", "你好！"] and "get_opr" not in tm.to_text()
+print("  ✓ 每轮记下用过的工具；没给就是空列表；工具记录不送给模型、不算字数")
+
+from memory import classify  # noqa: E402
+
+
+def turn(answer, tools=()):
+    cm = ShortMemory()
+    cm.add("问题", answer, tools=[{"name": n, "args": {}, "error": None} for n in tools])
+    return cm.turns[0]
+
+
+plain = {"answer": "OPR 2.75%", "data": [{"item": "OPR", "value": "2.75%", "date": "2025-07-09", "source": "BNM"}]}
+calc = {"answer": "跌 14%", "data": [{"item": "跌幅", "value": "-14.01%", "date": "2026-11-20", "source": "由收盘价计算"}]}
+assert classify(turn("你好！")) == "A"
+assert classify(turn("需要更多信息：哪个国家？")) == "A"
+assert classify(turn({"answer": "升息会压估值", "data": []})) == "A"
+assert classify(turn(plain, ["get_opr"])) == "A"
+assert classify(turn(plain, ["get_opr", "get_opr_history"])) == "A"
+print("  ✓ A（丢）：打招呼、反问、问概念、简单工具 2 次以内")
+assert classify(turn(plain, ["get_opr", "get_opr_history", "get_fred_series"])) == "B"
+assert classify(turn(plain, ["read_filing"])) == "B"
+assert classify(turn(plain, ["search_fred_series"])) == "B"
+assert classify(turn(calc, ["get_stock_price"])) == "B"
+print("  ✓ B（留）：用了 read_filing / search_fred_series、调用 3 次以上、有'由 XX 计算'的数字")
+
+zm = ShortMemory()
+assert zm.pinned == "" and zm.summary == "" and zm.turns == []
+zm.add("问", "答")
+zm.pinned, zm.summary = "用户偏好：用令吉", "重点：苹果营收 3910.35 亿"
+assert zm.total_chars() == len("问答") + len(zm.pinned) + len(zm.summary)
+zm.clear()
+assert zm.pinned == "" and zm.summary == "" and zm.turns == []
+print("  ✓ 记忆分三区（固定区、重点区、最近对话）；字数三区一起算；clear 三区全清")
+
+import memory as memory_mod  # noqa: E402
+
+# Offline: compression must never call the real model / 离线测试：压缩绝对不能调用真的模型
+memory_mod.call_model = lambda *a, **k: final_reply('{"preferences": [], "questions": {}}')
+long_a = "简单回答" * 25  # 100 字
+b_answer = {"answer": "FY2024 有 164,000 名员工", "data": [{"item": "员工", "value": "164,000", "date": "FY2024", "source": "SEC"}]}
+cm = ShortMemory(trigger_chars=700, target_chars=350, summary_max_chars=1000)
+cm.add("Q0 读年报员工", b_answer, tools=[{"name": "read_filing", "args": {}}])
+for i in range(1, 6):
+    cm.add(f"Q{i} 闲聊", long_a)
+assert cm.summary == "" and len(cm) == 6
+print("  ✓ 没超过触发字数：不压缩")
+cm.add("Q6 闲聊", long_a)
+assert [t["question"] for t in cm.turns] == ["Q4 闲聊", "Q5 闲聊", "Q6 闲聊"], [t["question"] for t in cm.turns]
+assert cm.total_chars() - len(cm.summary) <= 350, cm.total_chars()
+assert "Q0 读年报员工" in cm.summary and "闲聊" not in cm.summary, cm.summary
+print("  ✓ 超过触发字数：旧对话移出；B（读年报）进重点区、A（闲聊）丢掉；最近 3 轮不动")
+
+big = ShortMemory(trigger_chars=100, target_chars=50, summary_max_chars=1000)
+for i in range(4):
+    big.add(f"Q{i}", long_a)
+assert [t["question"] for t in big.turns] == ["Q1", "Q2", "Q3"]
+print("  ✓ 最近 3 轮就算超过目标字数也不压缩")
+
+rewrites = []
+
+
+def fake_rewrite(reply):
+    def call(messages, tools=None, response_format=None):
+        rewrites.append(messages[0]["content"])
+        if isinstance(reply, Exception):
+            raise reply
+        return final_reply(reply)
+    return call
+
+
+memory_mod.call_model = fake_rewrite("不该被调用")
+sm = ShortMemory(trigger_chars=10**6, summary_max_chars=100)
+sm._merge_summary(["一 1.5%"]); sm._merge_summary(["二 2.75%"])
+assert sm.summary == "一 1.5%\n\n二 2.75%" and rewrites == []
+print("  ✓ 重点区没超过上限：直接接上去，不调用模型")
+
+old = "问题：A\n结论：营收 3,910.35 亿（2024-09-28）" + "，说明" * 20
+memory_mod.call_model = fake_rewrite("问题：A\n结论：营收 3,910.35 亿（2024-09-28）")
+sm = ShortMemory(trigger_chars=10**6, summary_max_chars=60)
+sm._merge_summary([old])
+assert sm.summary == "问题：A\n结论：营收 3,910.35 亿（2024-09-28）" and len(rewrites) == 1 and "60 字" in rewrites[0]
+print("  ✓ 超过上限：让模型整段重写，数字没变就采用")
+
+for bad, why in [("问题：A\n结论：营收 4,000 亿", "改了数字"), ("太长" * 40, "还是太长"), (RuntimeError("502"), "模型出错")]:
+    memory_mod.call_model = fake_rewrite(bad)
+    sm = ShortMemory(trigger_chars=10**6, summary_max_chars=62)
+    with contextlib.redirect_stdout(io.StringIO()):
+        sm._merge_summary(["一" * 30]); sm._merge_summary(["二" * 30]); sm._merge_summary(["三" * 30])
+    assert sm.summary == "二" * 30 + "\n\n" + "三" * 30, (why, sm.summary)
+print("  ✓ 模型重写改了数字 / 还是太长 / 出错：不采用，改成丢掉最旧的一条")
+
+from memory import review_turns  # noqa: E402
+
+rt = [{"question": "以后金额都用令吉，苹果 FY2024 营收多少？", "answer": "3,910.35 亿美元"},
+      {"question": "那利润呢？", "answer": "937.36 亿美元"}]
+memory_mod.call_model = fake_rewrite(json.dumps({
+    "preferences": ["以后金额都用令吉", "用户喜欢简短回答"],
+    "questions": {"1": "苹果公司 FY2024 的净利润是多少？", "0": "不该改"}}, ensure_ascii=False))
+prefs, qs = review_turns(rt, [1])
+assert prefs == ["以后金额都用令吉"], prefs
+assert qs == {1: "苹果公司 FY2024 的净利润是多少？"}, qs
+print("  ✓ 偏好只收用户原文（模型自己编的'喜欢简短回答'不收）；只改 B 轮的问题")
+memory_mod.call_model = fake_rewrite(json.dumps({"preferences": [], "questions": {"1": "苹果 2023 年利润 999 亿吗？"}}, ensure_ascii=False))
+assert review_turns(rt, [1]) == ([], {})
+memory_mod.call_model = fake_rewrite("不是 JSON")
+with contextlib.redirect_stdout(io.StringIO()):
+    assert review_turns(rt, [1]) == ([], {})
+print("  ✓ 补完整的问题多出原本没有的数字：不采用；模型回的不是 JSON：当作没有")
+
+pm = ShortMemory(trigger_chars=700, target_chars=350, summary_max_chars=10**4)
+memory_mod.call_model = fake_rewrite(json.dumps({"preferences": ["以后金额都用令吉"], "questions": {"0": "苹果公司 FY2024 营收是多少？"}}, ensure_ascii=False))
+pm.add("以后金额都用令吉，苹果营收多少？", {"answer": "3,910.35 亿美元", "data": [{"item": "营收", "value": "3,910.35 亿美元", "date": "FY2024", "source": "由 SEC 计算"}]})
+for i in range(6):
+    pm.add(f"Q{i} 闲聊", long_a)
+assert pm.pinned == "以后金额都用令吉" and "问题：苹果公司 FY2024 营收是多少？" in pm.summary and "3,910.35 亿美元" in pm.summary, (pm.pinned, pm.summary)
+print("  ✓ 压缩时：偏好进固定区（原文）、B 轮用完整问题进重点区、数字照抄")
+memory_mod.call_model = lambda *a, **k: final_reply('{"preferences": [], "questions": {}}')
+
+# ---------- 14: whole compression flow / 整条压缩流程 ----------
+def b_turn(q, value):
+    return {"answer": f"{q} 是 {value}", "data": [{"item": q, "value": value, "date": "2024", "source": "由 SEC 计算"}]}
+
+
+memory_mod.call_model = fake_rewrite(json.dumps({"preferences": ["以后都用令吉"], "questions": {}}, ensure_ascii=False))
+fm = ShortMemory(trigger_chars=600, target_chars=300, summary_max_chars=10**4)
+fm.add("以后都用令吉，A 营收？", b_turn("A 营收", "100.5"))
+for i in range(6):
+    fm.add(f"闲聊{i}", long_a)
+fm.add("以后都用令吉，B 营收？", b_turn("B 营收", "200.5"))
+for i in range(6, 12):
+    fm.add(f"闲聊{i}", long_a)
+assert fm.pinned == "以后都用令吉", fm.pinned
+assert "A 营收：100.5" in fm.summary and "B 营收：200.5" in fm.summary, fm.summary
+assert fm.summary.index("A 营收") < fm.summary.index("B 营收")
+print("  ✓ 压缩两次：偏好只记一次；两次的重点都留着，旧的在前")
+
+msgs = fm.to_messages()
+assert "100.5" in msgs[0]["content"] and "200.5" in msgs[0]["content"] and len(fm) == 3
+print("  ✓ 压缩后模型看得到重点区的数字，最近 3 轮照原文")
+
+rewrites.clear()
+memory_mod.call_model = fake_rewrite("问题：重写后\n结论：100.5 和 200.5")
+rm = ShortMemory(trigger_chars=600, target_chars=300, summary_max_chars=90)
+rm.summary = memory_mod.summary_entry({"question": "A 营收？", "answer": json.dumps(b_turn("A 营收", "100.5"), ensure_ascii=False), "tools": []})
+rm.add("B 营收？", b_turn("B 营收", "200.5"))
+with contextlib.redirect_stdout(io.StringIO()):  # The fake reply is not JSON for the preference step; that warning is expected / 假回复在挑偏好那步不是 JSON，警告是预期的
+    for i in range(6):
+        rm.add(f"闲聊{i}", long_a)
+assert rm.summary == "问题：重写后\n结论：100.5 和 200.5", rm.summary
+print("  ✓ 压缩时重点区超过上限：交给模型重写（数字没变就采用）")
+
+memory_mod.call_model = lambda *a, **k: final_reply('{"preferences": [], "questions": {}}')
+am = ShortMemory(trigger_chars=600, target_chars=300)
+for i in range(8):
+    am.add(f"闲聊{i}", long_a)
+assert am.summary == "" and am.pinned == "" and len(am) < 8, (am.summary, am.pinned, len(am))
+print("  ✓ 全部是 A（闲聊）：重点区和固定区都不加东西")
+
+hm = ShortMemory(max_chars=400, trigger_chars=300, target_chars=200)
+for i in range(4):
+    hm.add(f"长{i}", "很长" * 100)
+assert len(hm) == 1 and hm.turns[0]["question"] == "长3"
+print("  ✓ 最近 3 轮本身就超过硬上限：最后一道保险从最旧的丢，至少留最新一轮")
+
+om = ShortMemory()
+assert om.to_messages() == [] and om.to_text() == ""
+om.add("OPR 多少？", "2.75%")
+assert [m["role"] for m in om.to_messages()] == ["user", "assistant"]
+print("  ✓ 固定区、重点区都空：输出跟原本一样")
+om.pinned, om.summary = "用户想用令吉计价", "问题：苹果员工？\n结论：164,000"
+msgs = om.to_messages()
+assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+assert "固定区" in msgs[0]["content"] and "令吉" in msgs[0]["content"] and "164,000" in msgs[0]["content"]
+assert msgs[0]["content"].index("固定区") < msgs[0]["content"].index("重点区")
+assert msgs[2]["content"] == "OPR 多少？"
+txt = om.to_text()
+assert txt.index("令吉") < txt.index("164,000") < txt.index("第 1 轮 用户：OPR 多少？")
+print("  ✓ 模型和 planner 都先看到固定区 → 重点区 → 最近几轮；用户/助手一问一答的顺序不乱")
+
+from memory import summary_entry  # noqa: E402
+
+em = ShortMemory()
+em.add("苹果 FY2024 有多少员工？", {"reply": "大约 16.4 万人，比去年多一点。", "answer": "约 164,000 名全职员工",
+       "data": [{"item": "全职员工", "value": "164,000", "date": "2024-09-28", "source": "SEC 10-K", "url": "https://x"}]},
+       tools=[{"name": "get_company_filings", "args": {"cik": "AAPL", "form_types": ["10-K"], "limit": 5}, "error": None},
+              {"name": "read_filing", "args": {"url": "https://sec.gov/a.htm", "section": "Human Capital"}, "error": None},
+              {"name": "read_filing", "args": {"url": "https://sec.gov/a.htm", "section": "Human Capital"}, "error": None},
+              {"name": "get_fred_series", "args": {"series_id": "BAD"}, "error": "404"}])
+entry = summary_entry(em.turns[0])
+assert entry == """问题：苹果 FY2024 有多少员工？
+结论：约 164,000 名全职员工
+数字：
+- 全职员工：164,000（2024-09-28，SEC 10-K）
+怎么查到的：get_company_filings(cik=AAPL, form_types=['10-K'])；read_filing(url=https://sec.gov/a.htm, section=Human Capital)
+讨论重点：大约 16.4 万人，比去年多一点。""", entry
+print("  ✓ 重点区的一条：问题、结论、数字（程序照抄 data）、怎么查到的（工具和关键参数，不重复、不含失败的）、讨论重点")
 
 print("\n=== 5. 记忆只存精简版 + 完整版存 logs ===")
 full = {
@@ -375,7 +591,7 @@ assert len(notes) == 2 and check_answer(fixable) == [], (notes, check_answer(fix
 print("  ✓ repair_answer：补上空的 url、只删掉含 data 没有数字的那一句，修完就合格，不用重写")
 
 print("\n=== 8b. 聊天版回答（reply） ===")
-from answer import render_answer  # noqa: E402
+from answer import render_answer, unsupported_numbers, unsupported_reply_numbers  # noqa: E402
 
 no_reply = {k: v for k, v in base.items() if k != "reply"}
 no_reply["explanation"] = []
@@ -436,11 +652,67 @@ same = render_answer(dict(opr, reply="OPR 下调至 2.75%"))
 assert same.startswith("答案："), same
 print("  ✓ detail 最上面先显示 reply；reply 和 answer 一样时不重复")
 
+unit_data = {"answer": "微软营收", "explanation": [], "limitations": [],
+             "data": [{"item": "微软 FY2024 营收按买入价换算", "value": "10,170.11 亿令吉", "date": "2026-12-18", "source": "由 BNM 计算", "url": ""},
+                      {"item": "苹果营收", "value": "3,910.35 亿美元", "date": "FY2024", "source": "SEC", "url": ""}]}
+for text, ok in [("约 1.02 万亿令吉。", True), ("约 1.02 兆令吉。", True), ("苹果营收 391.04 billion 美元。", True),
+                 ("苹果营收 3910 亿美元。", True), ("约 1.5 万亿令吉。", False), ("苹果营收 450 亿美元。", False)]:
+    r = dict(unit_data, reply=text)
+    assert (unsupported_reply_numbers(r) == []) is ok, (text, unsupported_reply_numbers(r))
+print("  ✓ 单位换算：1.02 万亿 = 1.02 兆 = 10,170.11 亿；391.04 billion ≈ 3,910.35 亿；1.5 万亿、450 亿 照样抓出来")
+ex = dict(unit_data, reply="约 1.02 万亿令吉。", explanation=["折算后约 1.02 万亿令吉", "卖出价算是 10,231.39 亿令吉"])
+assert list(unsupported_numbers(ex)) == [1], unsupported_numbers(ex)
+print("  ✓ explanation 也一样：换算后一样的数字通过，data 里真的没有的照样删")
+
 from main import short_text  # noqa: E402
 assert short_text(shown, good) == good["reply"]
 assert short_text("x", {"answer": "旧答案"}) == "旧答案"
 assert short_text("需要更多信息：哪个国家？", "需要更多信息：哪个国家？") == "需要更多信息：哪个国家？"
 print("  ✓ 屏幕只显示 reply；没有 reply 时显示 answer；反问照原样")
+
+import builtins  # noqa: E402
+import main as main_mod  # noqa: E402
+
+mems = []
+
+
+class KeepMemory(ShortMemory):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        mems.append(self)
+
+
+class NoLog:
+    path = None
+
+    def add(self, *a, **k):
+        return None
+
+    def new_file(self):
+        pass
+
+
+typed = iter(["苹果营收多少？", "new", "exit"])
+saved = (main_mod.ShortMemory, main_mod.ConversationLog, main_mod.ask, main_mod.require_model_config, builtins.input, sys.argv)
+main_mod.ShortMemory, main_mod.ConversationLog = KeepMemory, NoLog
+main_mod.require_model_config = lambda: None
+builtins.input = lambda prompt="": next(typed)
+sys.argv = ["main.py"]
+
+
+def fake_ask(q, memory=None, verbose=False):
+    memory.pinned, memory.summary = "以后都用令吉", "问题：苹果员工？"
+    return "答", {"answer": "3,910.35 亿美元", "data": []}, []
+
+
+main_mod.ask = fake_ask
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    main_mod.main()
+(main_mod.ShortMemory, main_mod.ConversationLog, main_mod.ask, main_mod.require_model_config, builtins.input, sys.argv) = saved
+m = mems[0]
+assert m.pinned == "" and m.summary == "" and m.turns == [], (m.pinned, m.summary, m.turns)
+assert "包括重点和偏好" in out.getvalue()
+print("  ✓ 输入 new：固定区、重点区、最近对话全部清空")
 
 print("\n=== 9. 入口程序 ===")
 import py_compile  # noqa: E402

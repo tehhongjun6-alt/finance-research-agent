@@ -46,7 +46,7 @@ def main():
 
     # Usage 1: python main.py "马来西亚 OPR 是多少？" -> ask once and exit, no memory needed / 用法 1：python main.py "马来西亚 OPR 是多少？"  → 问一次就结束，不需要记忆
     if args:
-        text, answer = ask(" ".join(args), verbose=verbose)
+        text, answer, _ = ask(" ".join(args), verbose=verbose)
         print(text if verbose else short_text(text, answer))
         return
 
@@ -66,7 +66,7 @@ def main():
         if question.lower() == "new":
             memory.clear()
             log.new_file()
-            print("已清空记忆，开始新话题。")
+            print("已清空记忆（包括重点和偏好），开始新话题。")
             continue
         if question.lower() == "detail":
             print(last_full or "还没有问过问题。")
@@ -91,7 +91,7 @@ def main():
             continue
 
         try:
-            text, answer = ask(question, memory, verbose)
+            text, answer, tool_calls = ask(question, memory, verbose)
         except Exception as e:
             print(f"\n出错了：{e}")
             continue
@@ -108,7 +108,7 @@ def main():
 
         # answer is None on error; don't store it in memory so the error doesn't affect the next question / 出错时 answer 是 None，不记进记忆，免得错误信息干扰下一题
         if answer is not None:
-            memory.add(question, answer)
+            memory.add(question, answer, tool_calls)  # Tool records let compression judge the turn / 工具记录让压缩判断这一轮值不值得留
         if verbose:
             print(f"\n（记忆：{len(memory)} 轮，{memory.total_chars()} 字｜记录：logs/{log_path.name}）")
 

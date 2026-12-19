@@ -65,6 +65,7 @@ python evals\check_cases.py --live
 | `category` | `基本查数`、`回归题`、`多步骤`、`拒绝反问`、`多轮追问`、`读文件`、`聊天` |
 | `question` | 交给 agent 的问题。只问固定的历史数据，不问"今天""最近" |
 | `history` | （选填，多轮追问必填）在同一个对话里先问的问题。执行器先问完这些（带短期记忆），再问 `question`；只记录、评分最后一题 |
+| `memory` | （选填）长对话题目把记忆压缩的字数调小，例如 `{"trigger_chars": 2000, "target_chars": 1000}`，让几轮对话就会触发压缩。结果里的 `memory` 记下问最后一题前的固定区、重点区 |
 | `why` | 这一题为什么存在。回归题写明是哪个 bug |
 | `checks` | 检查项目，**全部通过这一题才算通过** |
 | `review_note` | （选填）这一题的评分标准还在观察中 |
@@ -83,6 +84,8 @@ python evals\check_cases.py --live
 | `clarification` | | agent 反问，而不是直接回答 |
 | `data_has_no_item` | `contains` | 答案的 data 里没有任何一笔含有这些字串（用来抓编出来的数字） |
 | `reply` | `max_chars` | 答案有聊天版回答 `reply`，而且不超过 `max_chars` 字 |
+| `reply_any` | `any` | 只看屏幕上的聊天版回答 `reply`：至少出现其中一个字串（`text_any` 会连 data 一起看） |
+| `memory_any` | `section`、`any` | 问最后一题之前，记忆的 `pinned`（固定区）或 `summary`（重点区）至少出现其中一个字串；用来证明压缩真的发生、而且留对了东西。只能用在有 `memory` 设定的题目 |
 | `reply_numbers_in_data` | | `reply` 里的金额和百分比都在 data 里（容许四舍五入；年份、日期、件数不检查） |
 
 单位：`%`、`USD`、`USD/oz`、`count`。
